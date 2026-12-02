@@ -108,7 +108,7 @@ func (u *Ui) Header1(message string) error {
 		return json.NewEncoder(u.stderr()).Encode(map[string]string{"header1": message})
 	}
 
-	logger, ok := u.Ui.(*command.ZerologUi)
+	logger, ok := zerologUi(u.Ui)
 	if !ok {
 		return fmt.Errorf("failed to cast Ui to ZerologUi")
 	}
@@ -128,7 +128,7 @@ func (u *Ui) Header2(message string) error {
 		return json.NewEncoder(u.stderr()).Encode(map[string]string{"header2": message})
 	}
 
-	logger, ok := u.Ui.(*command.ZerologUi)
+	logger, ok := zerologUi(u.Ui)
 	if !ok {
 		return fmt.Errorf("failed to cast Ui to ZerologUi")
 	}
@@ -158,7 +158,7 @@ func (u *Ui) Table(header string, rows []string) error {
 		return json.NewEncoder(u.stdout()).Encode(rows)
 	}
 
-	logger, ok := u.Ui.(*command.ZerologUi)
+	logger, ok := zerologUi(u.Ui)
 	if !ok {
 		return fmt.Errorf("failed to cast Ui to ZerologUi")
 	}
@@ -208,4 +208,22 @@ func (u *Ui) Warn(input WarnInput) {
 	}
 
 	u.Ui.Warn(input.Warning)
+}
+
+// zerologUi returns the logger behind ui, unwrapping any ui the cli framework
+// wrapped it in
+func zerologUi(ui cli.Ui) (*command.ZerologUi, bool) {
+	for ui != nil {
+		if logger, ok := ui.(*command.ZerologUi); ok {
+			return logger, true
+		}
+
+		wrapper, ok := ui.(interface{ Unwrap() cli.Ui })
+		if !ok {
+			return nil, false
+		}
+		ui = wrapper.Unwrap()
+	}
+
+	return nil, false
 }

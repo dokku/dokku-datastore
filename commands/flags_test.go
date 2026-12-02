@@ -66,8 +66,8 @@ func TestGlobalFlagsDefaults(t *testing.T) {
 				t.Fatalf("failed to parse flags: %v", err)
 			}
 
-			if c.quiet != test.expectedQuiet {
-				t.Errorf("expected quiet %t, got %t", test.expectedQuiet, c.quiet)
+			if c.isQuiet() != test.expectedQuiet {
+				t.Errorf("expected quiet %t, got %t", test.expectedQuiet, c.isQuiet())
 			}
 			if c.trace != test.expectedTrace {
 				t.Errorf("expected trace %t, got %t", test.expectedTrace, c.trace)
@@ -107,7 +107,7 @@ func TestLoggerAppliesTheGlobalFlags(t *testing.T) {
 			}
 
 			logger := c.Logger(cli.NewMockUi())
-			if logger.Quiet != c.quiet || logger.Format != c.format {
+			if logger.Quiet != c.isQuiet() || logger.Format != c.format {
 				t.Errorf("expected the ui to carry the flags, got %+v", logger)
 			}
 

@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/dokku/dokku-datastore/internal"
@@ -43,12 +42,21 @@ func (c *TriggerNamespaceHelpCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *TriggerNamespaceHelpCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Lists every datastore and the commands they share":  fmt.Sprintf("%s %s datastore:help", appName, c.Name()),
-		"Lists every command the redis datastore implements": fmt.Sprintf("%s %s datastore:help redis", appName, c.Name()),
-		"Prints the help for a single redis command":         fmt.Sprintf("%s %s datastore:help redis create", appName, c.Name()),
+func (c *TriggerNamespaceHelpCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Lists every datastore and the commands they share",
+			Command:     fmt.Sprintf("%s %s datastore:help", appName, c.Name()),
+		},
+		{
+			Description: "Lists every command the redis datastore implements",
+			Command:     fmt.Sprintf("%s %s datastore:help redis", appName, c.Name()),
+		},
+		{
+			Description: "Prints the help for a single redis command",
+			Command:     fmt.Sprintf("%s %s datastore:help redis create", appName, c.Name()),
+		},
 	}
 }
 
@@ -67,11 +75,6 @@ func (c *TriggerNamespaceHelpCommand) Arguments() []command.Argument {
 // AutocompleteArgs returns the autocomplete arguments for the command
 func (c *TriggerNamespaceHelpCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictNothing
-}
-
-// ParsedArguments parses the arguments for the command
-func (c *TriggerNamespaceHelpCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return command.ParseArguments(args, c.Arguments())
 }
 
 // FlagSet returns the flag set for the command

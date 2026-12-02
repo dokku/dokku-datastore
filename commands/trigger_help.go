@@ -45,11 +45,17 @@ func (c *TriggerHelpCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *TriggerHelpCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Lists every command the redis plugin implements": fmt.Sprintf("%s %s redis redis:help", appName, c.Name()),
-		"Prints the help for a single command":            fmt.Sprintf("%s %s redis redis:help create", appName, c.Name()),
+func (c *TriggerHelpCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Lists every command the redis plugin implements",
+			Command:     fmt.Sprintf("%s %s redis redis:help", appName, c.Name()),
+		},
+		{
+			Description: "Prints the help for a single command",
+			Command:     fmt.Sprintf("%s %s redis redis:help create", appName, c.Name()),
+		},
 	}
 }
 
@@ -74,11 +80,6 @@ func (c *TriggerHelpCommand) Arguments() []command.Argument {
 // AutocompleteArgs returns the autocomplete arguments for the command
 func (c *TriggerHelpCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictSet("redis")
-}
-
-// ParsedArguments parses the arguments for the command
-func (c *TriggerHelpCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return internal.ParseArguments(args, c.Arguments())
 }
 
 // FlagSet returns the flag set for the command
@@ -110,7 +111,7 @@ func (c *TriggerHelpCommand) Run(args []string) int {
 		return 1
 	}
 
-	arguments, err := c.ParsedArguments(args)
+	arguments, err := internal.ParseArguments(args, c.Arguments())
 	if err != nil {
 		logger.Error(internal.ErrorInput{
 			Message: command.CommandErrorText(c),

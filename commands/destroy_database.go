@@ -39,10 +39,13 @@ func (c *DestroyDatabaseCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *DestroyDatabaseCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Destroys the paintshop database in a postgres service named lollipop": fmt.Sprintf("%s %s postgres lollipop paintshop", appName, c.Name()),
+func (c *DestroyDatabaseCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Destroys the paintshop database in a postgres service named lollipop",
+			Command:     fmt.Sprintf("%s %s postgres lollipop paintshop", appName, c.Name()),
+		},
 	}
 }
 
@@ -61,11 +64,6 @@ func (c *DestroyDatabaseCommand) Arguments() []command.Argument {
 // AutocompleteArgs returns the autocomplete arguments for the command
 func (c *DestroyDatabaseCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictSet("postgres")
-}
-
-// ParsedArguments parses the arguments for the command
-func (c *DestroyDatabaseCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return internal.ParseArguments(args, c.Arguments())
 }
 
 // FlagSet returns the flag set for the command
@@ -89,31 +87,14 @@ func (c *DestroyDatabaseCommand) AutocompleteFlags() complete.Flags {
 
 // Run runs the command
 func (c *DestroyDatabaseCommand) Run(args []string) int {
+	return execute(c, c.Ui, args, c.run)
+}
+
+// run runs the command once its flags and arguments are parsed
+func (c *DestroyDatabaseCommand) run(flags *flag.FlagSet, arguments map[string]command.Argument) int {
 	ctx := cancelOnSignal()
 
-	logger := internal.Ui{Ui: c.Ui}
-	flags := c.FlagSet()
-	flags.Usage = func() {
-		logger.Help(c.Help()) //nolint:errcheck
-	}
-	if err := flags.Parse(args); err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
-
-	logger = c.Logger(c.Ui)
-
-	arguments, err := c.ParsedArguments(flags.Args())
-	if err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
+	logger := c.Logger(c.Ui)
 
 	datastore, serviceName, code, ok := resolveAccountService(ctx, c, logger, arguments, c.Name())
 	if !ok {

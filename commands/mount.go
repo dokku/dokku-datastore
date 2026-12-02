@@ -52,10 +52,13 @@ func (c *MountCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *MountCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Mounts a host directory read only into a redis service named test": fmt.Sprintf("%s %s redis test /var/lib/dokku/data/storage/test:/opt/extra:ro", appName, c.Name()),
+func (c *MountCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Mounts a host directory read only into a redis service named test",
+			Command:     fmt.Sprintf("%s %s redis test /var/lib/dokku/data/storage/test:/opt/extra:ro", appName, c.Name()),
+		},
 	}
 }
 
@@ -88,11 +91,6 @@ func (c *MountCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictSet("redis")
 }
 
-// ParsedArguments parses the arguments for the command
-func (c *MountCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return internal.ParseArguments(args, c.Arguments())
-}
-
 // FlagSet returns the flag set for the command
 func (c *MountCommand) FlagSet() *flag.FlagSet {
 	f := c.Meta.FlagSet(c.Name(), command.FlagSetClient)
@@ -122,6 +120,11 @@ func (c *MountCommand) AutocompleteFlags() complete.Flags {
 
 // Run runs the command
 func (c *MountCommand) Run(args []string) int {
+	return execute(c, c.Ui, args, c.run)
+}
+
+// run runs the command once its flags and arguments are parsed
+func (c *MountCommand) run(flags *flag.FlagSet, arguments map[string]command.Argument) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGHUP,
@@ -133,29 +136,7 @@ func (c *MountCommand) Run(args []string) int {
 		cancel()
 	}()
 
-	logger := internal.Ui{Ui: c.Ui}
-	flags := c.FlagSet()
-	flags.Usage = func() {
-		logger.Help(c.Help()) //nolint:errcheck
-	}
-	if err := flags.Parse(args); err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
-
-	logger = c.Logger(c.Ui)
-
-	arguments, err := c.ParsedArguments(flags.Args())
-	if err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
+	logger := c.Logger(c.Ui)
 
 	datastore, serviceName, ok := resolveExistingService(ctx, c, logger, arguments)
 	if !ok {

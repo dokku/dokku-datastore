@@ -16,19 +16,30 @@ import (
 
 // GlobalFlagCommand is the global flag command
 type GlobalFlagCommand struct {
-	// quiet is whether to suppress output
+	// quiet is whether to suppress output, for a command whose flag set does
+	// not have the framework's --quiet
 	quiet bool
 	// format is the format to output the data in
 	format string
 	// trace is whether to enable trace output
 	trace bool
+
+	// flags is the flag set the global flags were added to, which holds
+	// --quiet whether the command or the framework added it
+	flags *flag.FlagSet
 }
 
 // GlobalFlags adds the global flags to the flag set. Dokku consumes its own
 // global flags before dispatching to a plugin and forwards them on as
 // environment variables, so those are the defaults here.
+//
+// --quiet comes from the framework's client flags, and is only added here for
+// a command whose flag set leaves them out.
 func (c *GlobalFlagCommand) GlobalFlags(f *flag.FlagSet) {
-	f.BoolVar(&c.quiet, "quiet", os.Getenv("DOKKU_QUIET_OUTPUT") != "", "suppress output")
+	c.flags = f
+	if f.Lookup("quiet") == nil {
+		f.BoolVar(&c.quiet, "quiet", false, "suppress output")
+	}
 	// one of json, table
 	f.StringVar(&c.format, "format", "text", "the format to output the data in")
 	f.BoolVar(&c.trace, "trace", os.Getenv("DOKKU_TRACE") != "", "enable trace output")
@@ -43,15 +54,39 @@ func (c *GlobalFlagCommand) GlobalFlags(f *flag.FlagSet) {
 // keeps stdout for the document, so what a child process streams goes to stderr.
 func (c *GlobalFlagCommand) Logger(ui cli.Ui) internal.Ui {
 	setEnvFlag("DOKKU_TRACE", c.trace)
-	setEnvFlag("DOKKU_QUIET_OUTPUT", c.quiet)
+	quiet := c.isQuiet()
+	setEnvFlag("DOKKU_QUIET_OUTPUT", quiet)
 	execx.StreamStdoutToStderr(c.format == "json")
 
 	return internal.Ui{
 		Ui:     ui,
 		Format: c.format,
-		Quiet:  c.quiet,
+		Quiet:  quiet,
 		Trace:  c.trace,
 	}
+}
+
+// isQuiet reports whether the command was asked to be quiet: by --quiet, or,
+// when the flag was not given, by DOKKU_QUIET_OUTPUT, which is how dokku hands
+// its own --quiet on to a plugin
+func (c *GlobalFlagCommand) isQuiet() bool {
+	if c.flags != nil {
+		if f := c.flags.Lookup("quiet"); f != nil && f.Changed {
+			return f.Value.String() == "true"
+		}
+	}
+
+	if os.Getenv("DOKKU_QUIET_OUTPUT") != "" {
+		return true
+	}
+
+	if c.flags != nil {
+		if f := c.flags.Lookup("quiet"); f != nil {
+			return f.Value.String() == "true"
+		}
+	}
+
+	return c.quiet
 }
 
 // errTextOnly refuses --format json on a command whose output is text that
@@ -123,7 +158,6 @@ func (c *GlobalFlagCommand) ReportFormat() string {
 // AutocompleteGlobalFlags returns the autocomplete global flags
 func (c *GlobalFlagCommand) AutocompleteGlobalFlags() complete.Flags {
 	return complete.Flags{
-		"--quiet":  complete.PredictNothing,
 		"--format": complete.PredictSet("json", "text"),
 		"--trace":  complete.PredictNothing,
 	}

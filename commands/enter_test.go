@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/dokku/dokku-datastore/internal"
 	"github.com/dokku/dokku-datastore/internal/service"
 )
 
@@ -17,7 +18,7 @@ func enterArguments(t *testing.T, c *EnterCommand, args []string) (string, []str
 		return "", nil, err
 	}
 
-	arguments, err := c.ParsedArguments(flags.Args())
+	arguments, err := internal.ParseArguments(flags.Args(), c.Arguments())
 	if err != nil {
 		return "", nil, err
 	}
@@ -89,8 +90,8 @@ func TestEnterCommandGlobalFlags(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if !c.quiet || !c.trace {
-		t.Errorf("expected the flags before the datastore type to be read, got quiet=%v trace=%v", c.quiet, c.trace)
+	if !c.isQuiet() || !c.trace {
+		t.Errorf("expected the flags before the datastore type to be read, got quiet=%v trace=%v", c.isQuiet(), c.trace)
 	}
 
 	if c.format != "text" {

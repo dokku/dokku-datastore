@@ -3,6 +3,7 @@ package commands
 import (
 	"testing"
 
+	"github.com/dokku/dokku-datastore/internal"
 	"github.com/dokku/dokku-datastore/internal/service"
 )
 
@@ -16,7 +17,7 @@ func resetArguments(t *testing.T, c *ResetCommand, args []string) (string, strin
 		return "", "", err
 	}
 
-	arguments, err := c.ParsedArguments(flags.Args())
+	arguments, err := internal.ParseArguments(flags.Args(), c.Arguments())
 	if err != nil {
 		return "", "", err
 	}

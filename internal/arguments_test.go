@@ -143,7 +143,7 @@ func TestMissingArgument(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if actual := missingArgument(test.args, test.arguments); actual != test.expected {
+			if actual := MissingArgument(test.args, test.arguments); actual != test.expected {
 				t.Errorf("expected %q, got %q", test.expected, actual)
 			}
 		})

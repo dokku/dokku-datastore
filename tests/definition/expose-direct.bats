@@ -83,18 +83,19 @@ assert_not_published() {
   [[ -z "$bindings" ]] || fail "$step: expected no port bindings, got '$bindings'"
 }
 
-@test "($DEFINITION) expose asks before stopping and starting a running service" {
+@test "($DEFINITION) expose refuses to stop and start a running service without being agreed to" {
   local service_before
   service_before="$(service_id)"
 
-  run "$BIN" expose "$PLUGIN" "$SERVICE" <<<"n"
+  # with no terminal to ask on, the answer is no
+  run "$BIN" expose "$PLUGIN" "$SERVICE" </dev/null
   assert_failure
-  assert_output --partial "Stop and start $SERVICE now?"
+  assert_output --partial "Service $SERVICE has to be stopped and started"
   assert_output --partial "nothing was changed"
-  [[ ! -e "$PORT_FILE" ]] || fail "expected no port file after the answer was no"
+  [[ ! -e "$PORT_FILE" ]] || fail "expected no port file without an answer"
   [[ "$(service_id)" == "$service_before" ]] || fail "expected the service container to be left alone"
-  assert_not_published "expose answered no"
-  assert_no_ambassador "expose answered no"
+  assert_not_published "expose without an answer"
+  assert_no_ambassador "expose without an answer"
 }
 
 @test "($DEFINITION) expose --force publishes on the service container" {
@@ -144,20 +145,20 @@ assert_not_published() {
   [[ "$(service_id)" == "$service_before" ]] || fail "expected the service container to be left alone"
 }
 
-@test "($DEFINITION) a port-bind-address reaches a service exposed directly once agreed to" {
+@test "($DEFINITION) a port-bind-address reaches a service exposed directly once forced" {
   local service_before
   service_before="$(service_id)"
 
   run "$BIN" set "$PLUGIN" "$SERVICE" port-bind-address 127.0.0.1
   assert_success
 
-  run "$BIN" reexpose "$PLUGIN" "$SERVICE" <<<"n"
+  run "$BIN" reexpose "$PLUGIN" "$SERVICE" </dev/null
   assert_failure
   assert_output --partial "nothing was changed"
   [[ "$(service_id)" == "$service_before" ]] || fail "expected the service container to be left alone"
   [[ "$(addresses_of_service)" != *"[127.0.0.1]"* ]] || fail "expected the ports to stay where they were, got '$(addresses_of_service)'"
 
-  run "$BIN" reexpose "$PLUGIN" "$SERVICE" <<<"y"
+  run "$BIN" reexpose "$PLUGIN" "$SERVICE" --force
   assert_success
   assert_published "reexpose on the port-bind-address"
   [[ -z "$(addresses_of_service | sed 's/\[127.0.0.1\]//g')" ]] || fail "expected every port on 127.0.0.1, got '$(addresses_of_service)'"
@@ -207,12 +208,12 @@ assert_not_published() {
   run "$BIN" set "$PLUGIN" "$SERVICE" expose-mode ambassador
   assert_success
 
-  # an answer of no leaves the service published the way it was
-  run "$BIN" reexpose "$PLUGIN" "$SERVICE" <<<"n"
+  # no answer leaves the service published the way it was
+  run "$BIN" reexpose "$PLUGIN" "$SERVICE" </dev/null
   assert_failure
   assert_output --partial "nothing was changed"
   [[ "$(service_id)" == "$service_before" ]] || fail "expected the service container to be left alone"
-  assert_published "to an ambassador, answered no"
+  assert_published "to an ambassador, without an answer"
 
   run "$BIN" reexpose "$PLUGIN" "$SERVICE" --force
   assert_success
@@ -223,11 +224,11 @@ assert_not_published() {
   assert_success
 
   # the ambassador goes on publishing the service until it is agreed to
-  run "$BIN" reexpose "$PLUGIN" "$SERVICE" <<<"n"
+  run "$BIN" reexpose "$PLUGIN" "$SERVICE" </dev/null
   assert_failure
   assert_output --partial "nothing was changed"
-  assert_not_published "back to direct, answered no"
-  assert_ambassador_running "back to direct, answered no"
+  assert_not_published "back to direct, without an answer"
+  assert_ambassador_running "back to direct, without an answer"
 
   # and a start of the running service keeps it too, rather than leaving the
   # service unreachable until it is made again
@@ -255,12 +256,12 @@ assert_not_published() {
   assert_published "restart back to direct"
 }
 
-@test "($DEFINITION) unexpose asks before stopping and starting a running service" {
-  run "$BIN" unexpose "$PLUGIN" "$SERVICE" <<<"n"
+@test "($DEFINITION) unexpose refuses to stop and start a running service without being agreed to" {
+  run "$BIN" unexpose "$PLUGIN" "$SERVICE" </dev/null
   assert_failure
   assert_output --partial "nothing was changed"
-  [[ -s "$PORT_FILE" ]] || fail "expected the port file to be kept after the answer was no"
-  assert_published "unexpose answered no"
+  [[ -s "$PORT_FILE" ]] || fail "expected the port file to be kept without an answer"
+  assert_published "unexpose without an answer"
 
   run "$BIN" unexpose "$PLUGIN" "$SERVICE" --force
   assert_success
