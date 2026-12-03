@@ -414,10 +414,9 @@ func TestARenameCarriesTheAccount(t *testing.T) {
 	}
 }
 
-// the users are made in a clone before its databases, so that each database
-// is made with every user given access to it. Nothing runs here, so the first
-// step is the one that fails
-func TestCloneAccountsMakesTheUsersFirst(t *testing.T) {
+// the users made in a service are made in its clone too. Nothing runs here, so
+// the first user is the one that fails
+func TestCloneUsersMakesTheUsersOfTheSource(t *testing.T) {
 	datastore := accountServices(t, map[string][]string{"lollipop": {}, "lollipop_copy": {}})
 	if err := os.WriteFile(filepath.Join(service.Folders(datastore, "lollipop_copy").Root, "DATABASE_NAME"), []byte("lollipop_copy"), 0644); err != nil {
 		t.Fatalf("failed to write the database name: %s", err)
@@ -428,13 +427,13 @@ func TestCloneAccountsMakesTheUsersFirst(t *testing.T) {
 		}
 	}
 
-	err := cloneAccounts(context.Background(), CloneServiceInput{
+	err := cloneUsers(context.Background(), CloneServiceInput{
 		Datastore:      datastore,
 		ServiceName:    "lollipop",
 		NewServiceName: "lollipop_copy",
 		Logger:         Ui{Ui: cli.NewMockUi()},
 	})
 	if err == nil || !strings.Contains(err.Error(), "unable to clone user painter") {
-		t.Errorf("expected the user to be made first, got %v", err)
+		t.Errorf("expected the user to be made, got %v", err)
 	}
 }

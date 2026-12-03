@@ -692,7 +692,7 @@ ssh -T dokku@dokku.me postgres:export lollipop > data.dump
 
 `export` dumped only the database named after the service, but an app can make databases of its own on the same server. Prisma, for one, makes a `prisma` database beside the one it is given. Those databases were left out of every export and every backup, with nothing to say so, and the dump of a service holding its data elsewhere came back empty.
 
-`export` now takes `--all-databases`, which dumps every database in the service rather than only the one named after it, and `import` takes `--all-databases` to load such a dump. Neither is the default. Each database in the dump is replaced under the name it was exported from, and a database the dump does not hold is left alone. The databases the server keeps for itself are not dumped, or are not loaded, so the accounts and passwords of the service it is imported into are left as they were.
+`export` now takes `--all-databases`, which dumps every database in the service rather than only the one named after it, and `import` takes `--all-databases` to load such a dump. Neither is the default. Each database in the dump is replaced under the name it was exported from, and a database the dump does not hold is left alone. The databases the server keeps for itself are not dumped, or are not loaded, so the accounts and passwords of the service it is imported into are left as they were. A postgres dump also adds the roles that service lacks, as [Postgres owners and grants](#postgres-owners-and-grants) describes.
 
 ```shell
 # every database in the service
@@ -706,13 +706,13 @@ postgres, mysql, mariadb, mongo, couchdb and clickhouse take it, which every def
 
 What the dump holds is up to each datastore:
 
-- postgres dumps each database as plain sql rather than in `pg_dump`'s own format, which is loaded with `psql` rather than `pg_restore`. Each database is dropped and made again with the encoding and locale it had, owned by `postgres`, since the dump carries no owners. The templates are left out, as is the `postgres` database unless it is the service's own. `pg_dumpall` is not used, since it dumps the roles too, and loading them would set the `postgres` password back to the one the dump was taken with.
+- postgres dumps each database as plain sql rather than in `pg_dump`'s own format, which is loaded with `psql` rather than `pg_restore`. Each database is dropped and made again with the owner, encoding, locale and grants it had. The templates are left out, as is the `postgres` database unless it is the service's own. `pg_dumpall` is not used, since loading its roles would set the `postgres` password back to the one the dump was taken with.
 - mysql and mariadb dump every database but `mysql`, `sys`, `information_schema` and `performance_schema`, as root. Each database is dropped and made again as it is loaded.
 - mongo dumps every database as the admin account. `mongodump` cannot leave a database out of such a dump, so `admin`, `config` and `local` are left out when it is loaded instead.
 - couchdb dumps every database whose name does not start with `_`, keyed by name.
 - clickhouse backs up every database but the ones it keeps for itself, under the names they have, leaving out `default` when it holds no tables. Every database is restored beside the live one before any is swapped in, so an archive that fails to restore leaves them all as they were.
 
-`backup` holds the same dump `export` makes of the service's own database unless it is asked for every database, so a restore built on that dump keeps working, such as a postgres backup loaded with `pg_restore`. A release of this plugin backed up every database by default, which changed the format of every backup under the restores that read it, and a postgres backup became plain sql `pg_restore` refused. A backup holds every database when it is given `--all-databases`, or when the service's `backup-all-databases` property is `true`, which scheduled backups read when they run. `--all-databases=false` backs up only the service's own database on a service set to back up every one. A schedule can set `backup-all-databases` for itself with `set --id`. A datastore that cannot export every database refuses both, and `info --backup-all-databases` reports whether the service's backups hold every database. `clone` copies the property.
+`backup` holds the same dump `export` makes of the service's own database unless it is asked for every database, so a restore built on that dump keeps working, such as a postgres backup loaded with `pg_restore`. Loading one by hand on a server without the roles it names takes `pg_restore -O -x`. A release of this plugin backed up every database by default, which changed the format of every backup under the restores that read it, and a postgres backup became plain sql `pg_restore` refused. A backup holds every database when it is given `--all-databases`, or when the service's `backup-all-databases` property is `true`, which scheduled backups read when they run. `--all-databases=false` backs up only the service's own database on a service set to back up every one. A schedule can set `backup-all-databases` for itself with `set --id`. A datastore that cannot export every database refuses both, and `info --backup-all-databases` reports whether the service's backups hold every database. `clone` copies the property.
 
 ```shell
 # every database in this backup
@@ -738,6 +738,27 @@ dokku postgres:import lollipop --all-databases < backup-folder/export
 `clone` still copies only the service's own database. A dump of every database loads each one under the name it was exported from, so the source's database would land beside the clone's own rather than in it.
 
 Arguments after `--`, and the `export-args` and `import-args` properties, are passed on by these dumps as well, a backup of every database included. They reach the same tools as before, with one exception: postgres loads every database with `psql` rather than `pg_restore`, so its `import-args` are handed to `psql`. postgres passes `export-args` to `pg_dump` once for each database, so a format such as `-Fc` there would leave a backup of every database that cannot be loaded.
+
+## Postgres owners and grants
+
+A postgres export left out what each role was granted, and an import gave everything to `postgres`. In a service with roles of its own, whether made with `create-user` or by hand, a role lost the databases and tables it owned whenever they were restored.
+
+Both are kept now. An export names the role that owns each object and the roles granted it, and an import restores them when the service has every role the dump names. When it lacks any, as it does for a dump taken from another server, the import names the missing roles, gives everything in the dump to `postgres` and leaves the grants out. `clone` and `dokku backup:import` make the users made with `create-user` again before they import, but not a role made by hand, so a database that names one is restored as owned by `postgres`.
+
+An export with `--all-databases` holds the roles as well, and importing it makes the ones the service lacks, with the passwords they had. A role the service already has is left as it is, and `postgres` is never in the dump. Dokku does not record a role made this way, so `link --user` does not find it and `create-user` refuses its name.
+
+```shell
+# the roles, and what they own, carried to another service
+dokku postgres:export lollipop --all-databases > all.dump
+dokku postgres:import popsicle --all-databases < all.dump
+
+# everything in the dump owned by postgres, and no grants
+dokku postgres:import lollipop -- -O -x < lollipop.dump
+```
+
+A dump of every database, and so a backup of every database, holds password hashes, and should be kept as safe as the service itself.
+
+An import of a single database keeps the dump in a temporary file in the service's container while it is loaded, which takes as much free disk as the dump does. A dump made before this holds owners but no grants. Where one role's views or foreign keys rely on being granted another's tables, import it with `-- -O -x`.
 
 ## Resetting a service's data
 

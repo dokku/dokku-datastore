@@ -9,7 +9,7 @@ setup_file() {
 }
 
 teardown_file() {
-  datastore_teardown_file "$SERVICE"
+  datastore_teardown_file "$SERVICE-copy" "$SERVICE"
 }
 
 @test "($DEFINITION) backup credentials are unreadable by other users" {
@@ -603,6 +603,101 @@ teardown_file() {
   run --separate-stderr "$probe" read-icu "$SERVICE"
   assert_success
   assert_output "i:en-US:known"
+}
+
+# runs a statement in a postgres service as its superuser, in the service's own
+# database unless another is named
+postgres_sql() {
+  local service="$1" statement="$2" database="${3:-}"
+  [[ -n "$database" ]] || database="$(cat "$(service_root "$service")/DATABASE_NAME")"
+  docker container exec --env "PGPASSWORD=$(cat "$(service_root "$service")/PASSWORD")" "$(service_container "$service")" \
+    psql -qtAX -v ON_ERROR_STOP=1 -h localhost -U postgres -d "$database" -c "$statement"
+}
+
+# who owns the probe_owned table, and whether probe_reader may read it
+ownership_of() {
+  postgres_sql "$1" "SELECT tableowner || ':' || has_table_privilege('probe_reader', 'probe_owned', 'SELECT') FROM pg_tables WHERE tablename = 'probe_owned';" "${2:-}"
+}
+
+@test "($DEFINITION) an import keeps who owns the data and what they were granted" {
+  if [[ "$PLUGIN" != "postgres" ]]; then
+    skip "only postgres has owners to keep"
+  fi
+
+  # two roles made by hand, and a table one owns and the other may read, in the
+  # service's own database and in one the first role owns
+  local database statement
+  for statement in \
+    "CREATE ROLE probe_group" \
+    "CREATE ROLE probe_owner LOGIN PASSWORD 'it''s a secret' IN ROLE probe_group" \
+    "CREATE ROLE probe_reader" \
+    "CREATE DATABASE probe_owned OWNER probe_owner" \
+    "REVOKE ALL ON DATABASE probe_owned FROM PUBLIC" \
+    "GRANT CREATE ON DATABASE probe_owned TO probe_reader"; do
+    run postgres_sql "$SERVICE" "$statement"
+    assert_success
+  done
+  for database in "" probe_owned; do
+    run postgres_sql "$SERVICE" "CREATE TABLE probe_owned (value text); ALTER TABLE probe_owned OWNER TO probe_owner; GRANT SELECT ON probe_owned TO probe_reader;" "$database"
+    assert_success
+  done
+
+  local single="$BATS_TEST_TMPDIR/single.dump" all="$BATS_TEST_TMPDIR/all.dump"
+  run "$BIN" export "$PLUGIN" "$SERVICE" --file "$single"
+  assert_success
+  run "$BIN" export "$PLUGIN" "$SERVICE" --all-databases --file "$all"
+  assert_success
+
+  # back into the service it was taken from
+  run "$BIN" import "$PLUGIN" "$SERVICE" --file "$single" </dev/null
+  assert_success
+  refute_output --partial "roles the service does not have"
+  run --separate-stderr ownership_of "$SERVICE"
+  assert_output "probe_owner:true"
+
+  # a service without the roles still takes the dump, as it does one from
+  # another server, with everything owned by postgres
+  run create_service "$SERVICE-copy"
+  assert_success
+  local copy_password
+  copy_password="$(cat "$(service_root "$SERVICE-copy")/PASSWORD")"
+  run "$BIN" import "$PLUGIN" "$SERVICE-copy" --file "$single" </dev/null
+  assert_success
+  assert_output --partial "roles the service does not have"
+  assert_output --partial "probe_owner"
+  run --separate-stderr postgres_sql "$SERVICE-copy" "SELECT tableowner FROM pg_tables WHERE tablename = 'probe_owned';"
+  assert_output "postgres"
+
+  # a dump of every database brings the roles it needs
+  run "$BIN" import "$PLUGIN" "$SERVICE-copy" --all-databases --file "$all" </dev/null
+  assert_success
+  run --separate-stderr ownership_of "$SERVICE-copy" probe_owned
+  assert_output "probe_owner:true"
+  run --separate-stderr postgres_sql "$SERVICE-copy" "SELECT pg_get_userbyid(datdba) || ':' || has_database_privilege('probe_reader', datname, 'CREATE') || ':' || has_database_privilege('probe_reader', datname, 'CONNECT') || ':' || pg_has_role('probe_owner', 'probe_group', 'MEMBER') FROM pg_database WHERE datname = 'probe_owned';"
+  assert_output "probe_owner:true:false:true"
+
+  # with the password they had, while postgres keeps the service's own. The
+  # address is the container's, since the image trusts a local connection
+  local address
+  address="$(docker container exec "$(service_container "$SERVICE-copy")" hostname -i | awk '{ print $1 }')"
+  run --separate-stderr docker container exec --env "PGPASSWORD=it's a secret" "$(service_container "$SERVICE-copy")" \
+    psql -qtAX -h "$address" -U probe_owner -d probe_owned -c "SELECT current_user;"
+  assert_success
+  assert_output "probe_owner"
+  run --separate-stderr docker container exec --env "PGPASSWORD=$copy_password" "$(service_container "$SERVICE-copy")" \
+    psql -qtAX -h "$address" -U postgres -d probe_owned -c "SELECT current_user;"
+  assert_success
+  assert_output "postgres"
+
+  # a role the service already has is left as it is
+  run postgres_sql "$SERVICE-copy" "ALTER ROLE probe_owner PASSWORD 'another'; REVOKE probe_group FROM probe_owner;"
+  assert_success
+  run "$BIN" import "$PLUGIN" "$SERVICE-copy" --all-databases --file "$all" </dev/null
+  assert_success
+  run --separate-stderr docker container exec --env "PGPASSWORD=another" "$(service_container "$SERVICE-copy")" \
+    psql -qtAX -h "$address" -U probe_owner -d probe_owned -c "SELECT pg_has_role('probe_group', 'MEMBER');"
+  assert_success
+  assert_output "f"
 }
 
 @test "($DEFINITION) every database is refused where it cannot be exported" {

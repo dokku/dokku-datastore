@@ -683,8 +683,8 @@ func TestResolveAppendsExtraArgs(t *testing.T) {
 	}{
 		{definition: "mysql", verb: "export", extraArgs: []string{"--hex-blob", "--where=id > 1"}, last: "lollipop"},
 		{definition: "mariadb", verb: "import", extraArgs: []string{"--max-allowed-packet=1G"}, last: "lollipop"},
-		{definition: "postgres-18", verb: "import", extraArgs: []string{"--single-transaction"}, last: "-w"},
 		// handed to the wrapper after the database, which passes them to pg_restore
+		{definition: "postgres-18", verb: "import", extraArgs: []string{"--single-transaction"}, last: "lollipop"},
 		{definition: "postgres-timescaledb-pg18", verb: "import", extraArgs: []string{"--single-transaction"}, last: "lollipop"},
 		{definition: "mongo", verb: "export", extraArgs: []string{"--numParallelCollections=1"}, last: "--archive"},
 	}
@@ -879,7 +879,7 @@ func TestResolveTimescaledbImportStopsTheWorkersAroundTheRestore(t *testing.T) {
 
 			script := resolved.Argv[2]
 			pre := strings.Index(script, "timescaledb_pre_restore()")
-			restore := strings.Index(script, `pg_restore -h localhost -cO --if-exists -d "$database" -U postgres -w "$@"`)
+			restore := strings.Index(script, `pg_restore -h localhost -c --if-exists -d "$database" -U postgres -w "$@" "$dump"`)
 			post := strings.Index(script, "timescaledb_post_restore()")
 			reset := strings.Index(script, "RESET timescaledb.restoring")
 			if pre < 0 || restore < pre || post < restore || reset < post {

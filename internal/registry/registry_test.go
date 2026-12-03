@@ -1502,6 +1502,55 @@ func TestEveryDatabaseDumpsAreTheSameForPostgres(t *testing.T) {
 	}
 }
 
+// Issue 463: an export left out who owned what and what they were granted, and
+// an import gave everything to postgres. Every definition keeps both, and
+// decides whether the service has the roles for them in the same way.
+func TestPostgresDumpsKeepOwnersAndGrants(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	// what an import does before it touches the database
+	checksRoles := func(script string) string {
+		check, _, _ := strings.Cut(script, "\nfi\n")
+		return check
+	}
+
+	expected := ""
+	for _, name := range loaded.NamesFor("postgres") {
+		t.Run(name, func(t *testing.T) {
+			found, _ := loaded.Definition(name)
+			exports, imports := found.Dokku.Commands["export"], found.Dokku.Commands["import"]
+
+			for verb, exec := range map[string][]string{"export": exports.Exec, "export.all_databases": exports.AllDatabases.Exec} {
+				script := strings.Join(exec, " ")
+				for _, flag := range []string{"--no-owner", "--no-acl"} {
+					if strings.Contains(script, flag) {
+						t.Errorf("expected %s to run pg_dump without %s", verb, flag)
+					}
+				}
+			}
+
+			if len(imports.Exec) < 3 || imports.Exec[0] != "sh" {
+				t.Fatalf("expected import to be an inline script, got %q", imports.Exec)
+			}
+
+			check := checksRoles(imports.Exec[2])
+			if !strings.Contains(check, `set -- -O -x "$@"`) {
+				t.Errorf("expected import to leave the owners and grants out when the service lacks a role, got %q", check)
+			}
+
+			if expected == "" {
+				expected = check
+			}
+			if check != expected {
+				t.Errorf("expected import to check the roles as every other definition does, got %q", check)
+			}
+		})
+	}
+}
+
 // The locale columns of pg_database differ by major: fourteen has none of them,
 // fifteen and sixteen call the icu locale daticulocale, sixteen adds the icu
 // rules and seventeen renames the locale to datlocale. A script naming any of
@@ -2424,7 +2473,7 @@ func TestExtraArgsAreDeclaredWhereTheToolReadsThem(t *testing.T) {
 		"postgres-18": true,
 		"postgres-19": true,
 		// the flavors run the same pg_dump and pg_restore, timescaledb's
-		// restore wrapped to stop its background workers around it
+		// restore stopping its background workers around it as well
 
 		"postgres-pgvector-pg17":    true,
 		"postgres-pgvector-pg18":    true,

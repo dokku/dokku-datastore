@@ -438,8 +438,21 @@ app_url() {
   run "$(probe_path)" write-as "$SERVICE" "$user" "$password" "$database"
   assert_success
 
+  # a table the user owns in the service's own database, which the clone copies
+  # apart from the ones made in the service
+  if [[ "$PLUGIN" == "postgres" ]]; then
+    run "$(probe_path)" own-as "$SERVICE" curator "$password" "$(default_database)"
+    assert_success
+  fi
+
   run "$BIN" clone "$PLUGIN" "$SERVICE" "$SERVICE-copy"
   assert_success
+
+  if [[ "$PLUGIN" == "postgres" ]]; then
+    run "$(probe_path)" owner "$SERVICE-copy"
+    assert_success
+    assert_output "curator"
+  fi
 
   # the user keeps its password, so an app relinked to the clone as it keeps
   # working with what it already holds

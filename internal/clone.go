@@ -106,7 +106,7 @@ type CloneServiceInput struct {
 //
 // What is left out is left out on purpose. The passwords are generated for each
 // service unless the clone is given its own, though the users made in a service
-// keep theirs, as cloneAccounts says, the database name comes from the service name, an exposed port
+// keep theirs, as cloneUsers says, the database name comes from the service name, an exposed port
 // would clash with the source's on the host, links belong to the apps, and the
 // backup credentials, schedule and encryption are secrets whose copy would
 // ship a second set of backups to the same bucket. The backup object name is
@@ -435,6 +435,12 @@ func CloneService(ctx context.Context, input CloneServiceInput) error {
 		}
 	}
 
+	// the users come first, since the data may belong to them, and a postgres
+	// dump only keeps its owners in a service that has every one of them
+	if err := cloneUsers(ctx, input); err != nil {
+		return err
+	}
+
 	input.Logger.Info(fmt.Sprintf("Copying data from %s to %s", input.ServiceName, input.NewServiceName))
 
 	// the service's own database alone, unlike a backup. A dump of every
@@ -444,7 +450,7 @@ func CloneService(ctx context.Context, input CloneServiceInput) error {
 		return err
 	}
 
-	if err := cloneAccounts(ctx, input); err != nil {
+	if err := cloneDatabases(ctx, input); err != nil {
 		return err
 	}
 
@@ -452,16 +458,13 @@ func CloneService(ctx context.Context, input CloneServiceInput) error {
 	return nil
 }
 
-// cloneAccounts makes the users and databases made in the source in the clone,
-// and copies the data of each database across.
+// cloneUsers makes the users made in the source in the clone.
 //
-// The users come first, so that each database is made with every user given
-// access to it, and each is given the password it has in the source: unlike
-// the service's own, whose password the clone generates, a made user is one an
-// operator handed to an app by name, and relinking the app to the clone as it
-// should not need a new password. A datastore with a fixed set of databases
-// has every one of them in the dump of its own, so only its users are made.
-func cloneAccounts(ctx context.Context, input CloneServiceInput) error {
+// Each is given the password it has in the source: unlike the service's own,
+// whose password the clone generates, a made user is one an operator handed to
+// an app by name, and relinking the app to the clone as it should not need a
+// new password.
+func cloneUsers(ctx context.Context, input CloneServiceInput) error {
 	for _, user := range service.CreatedUsers(input.Datastore, input.ServiceName) {
 		input.Logger.Info(fmt.Sprintf("Creating user %s in %s", user, input.NewServiceName))
 		password := service.UserPassword(input.Datastore, input.ServiceName, user)
@@ -470,6 +473,16 @@ func cloneAccounts(ctx context.Context, input CloneServiceInput) error {
 		}
 	}
 
+	return nil
+}
+
+// cloneDatabases makes the databases made in the source in the clone, and
+// copies the data of each across.
+//
+// The users are made before it runs, so that each database is made with every
+// user given access to it. A datastore with a fixed set of databases has every
+// one of them in the dump of its own, so there are none to make.
+func cloneDatabases(ctx context.Context, input CloneServiceInput) error {
 	if !input.Datastore.Definition.Dokku.Databases.Makes() {
 		return nil
 	}
