@@ -814,7 +814,11 @@ func importServiceDump(ctx context.Context, input BackupServiceInput, database s
 		return fmt.Errorf("unable to import into %s: %w", dumpName(input.ServiceName, database), err)
 	}
 
-	return nil
+	return WaitAfterImport(ctx, WaitForServiceInput{
+		Datastore:   input.Datastore,
+		ServiceName: input.ServiceName,
+		Logger:      input.Logger,
+	})
 }
 
 // restoreExposure exposes a restored service on the ports it was exposed on,

@@ -219,6 +219,15 @@ func (c *ImportCommand) run(flags *flag.FlagSet, _ map[string]command.Argument) 
 		return 1
 	}
 
+	if err := internal.WaitAfterImport(ctx, internal.WaitForServiceInput{
+		Datastore:   datastore,
+		ServiceName: serviceName,
+		Logger:      logger,
+	}); err != nil {
+		logger.Error(internal.ErrorInput{Error: err})
+		return 1
+	}
+
 	return 0
 }
 

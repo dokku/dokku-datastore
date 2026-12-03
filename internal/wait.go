@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/dokku/dokku-datastore/internal/definition"
 	"github.com/dokku/dokku-datastore/internal/execx"
 	"github.com/dokku/dokku-datastore/internal/hostenv"
 	"github.com/dokku/dokku-datastore/internal/service"
@@ -196,4 +197,19 @@ func WaitForService(ctx context.Context, input WaitForServiceInput) error {
 	input.Logger.Header1(fmt.Sprintf("End of %s container output", input.ServiceName)) //nolint:errcheck
 
 	return fmt.Errorf("service %s did not become ready: %w", input.ServiceName, err)
+}
+
+// WaitAfterImport blocks until a service answers again after an import that
+// stopped it.
+//
+// An offline import starts the service again and returns before the server
+// inside is listening. Any other import runs against a service that never went
+// away, so there is nothing to wait for.
+func WaitAfterImport(ctx context.Context, input WaitForServiceInput) error {
+	command, ok := input.Datastore.Definition.CommandFor("import")
+	if !ok || command.Mode != definition.ModeOffline {
+		return nil
+	}
+
+	return WaitForService(ctx, input)
 }
