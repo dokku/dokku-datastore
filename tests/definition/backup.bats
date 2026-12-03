@@ -608,9 +608,9 @@ teardown_file() {
 # runs a statement in a postgres service as its superuser, in the service's own
 # database unless another is named
 postgres_sql() {
-  local service="$1" statement="$2" database="${3:-}"
-  [[ -n "$database" ]] || database="$(cat "$(service_root "$service")/DATABASE_NAME")"
-  docker container exec --env "PGPASSWORD=$(cat "$(service_root "$service")/PASSWORD")" "$(service_container "$service")" \
+  local name="$1" statement="$2" database="${3:-}"
+  [[ -n "$database" ]] || database="$(cat "$(service_root "$name")/DATABASE_NAME")"
+  docker container exec --env "PGPASSWORD=$(cat "$(service_root "$name")/PASSWORD")" "$(service_container "$name")" \
     psql -qtAX -v ON_ERROR_STOP=1 -h localhost -U postgres -d "$database" -c "$statement"
 }
 
