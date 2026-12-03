@@ -3,8 +3,8 @@
 # survived rather than only that the service came back up.
 set -eo pipefail
 
-ACTION="${1:?usage: $0 <write|clobber|read|write-extra|clobber-extra|read-extra|write-icu|clobber-icu|read-icu|cluster|read-cluster|templates|extension|has-extension|old-extension|drop-old-extension|hypertable|write-as|read-as> <service> [<user> <password> <database>] [extension]}"
-SERVICE="${2:?usage: $0 <write|clobber|read|write-extra|clobber-extra|read-extra|write-icu|clobber-icu|read-icu|cluster|read-cluster|templates|extension|has-extension|old-extension|drop-old-extension|hypertable|write-as|read-as> <service> [<user> <password> <database>] [extension]}"
+ACTION="${1:?usage: $0 <write|clobber|read|write-extra|clobber-extra|read-extra|write-icu|clobber-icu|read-icu|cluster|read-cluster|templates|extension|has-extension|old-extension|drop-old-extension|hypertable|write-as|read-as|own-as|owner> <service> [<user> <password> <database>] [extension]}"
+SERVICE="${2:?usage: $0 <write|clobber|read|write-extra|clobber-extra|read-extra|write-icu|clobber-icu|read-icu|cluster|read-cluster|templates|extension|has-extension|old-extension|drop-old-extension|hypertable|write-as|read-as|own-as|owner> <service> [<user> <password> <database>] [extension]}"
 CONTAINER="dokku.postgres.$SERVICE"
 PASSWORD="$(cat "$DOKKU_LIB_ROOT/services/postgres/$SERVICE/PASSWORD")"
 # the database the service was created with, which is the service name with
@@ -148,6 +148,14 @@ write-as)
   ;;
 read-as)
   as_sql "SELECT value FROM probe_account;"
+  ;;
+own-as)
+  # a table the user owns, whose owner is then reported back by owner, in the
+  # service's own database
+  as_sql "CREATE TABLE IF NOT EXISTS probe_owned (value text);" >/dev/null
+  ;;
+owner)
+  sql "SELECT tableowner FROM pg_tables WHERE tablename = 'probe_owned';"
   ;;
 *)
   echo "unknown action $ACTION" >&2
