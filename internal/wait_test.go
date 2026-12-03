@@ -167,3 +167,32 @@ func TestWaitForRunningContainerStopsWhenTheContextIsCancelled(t *testing.T) {
 		t.Errorf("expected the wait to give up at once, took %s", elapsed)
 	}
 }
+
+// Only an import that stopped the service has anything to wait for. The context
+// is cancelled, so a wait that starts is reported at once rather than run.
+func TestWaitAfterImportOnlyWaitsForAnOfflineImport(t *testing.T) {
+	tests := map[string]bool{
+		"redis":    true,
+		"postgres": false,
+	}
+
+	for name, waits := range tests {
+		t.Run(name, func(t *testing.T) {
+			datastore, ok := service.Datastores[name]
+			if !ok {
+				t.Fatalf("expected %s to be registered", name)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			err := WaitAfterImport(ctx, WaitForServiceInput{
+				Datastore:   datastore,
+				ServiceName: "a-service-that-does-not-exist",
+			})
+			if waited := err != nil; waited != waits {
+				t.Errorf("expected waited=%t, got %t: %v", waits, waited, err)
+			}
+		})
+	}
+}

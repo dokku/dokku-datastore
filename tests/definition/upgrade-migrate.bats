@@ -70,15 +70,16 @@ flavor_extension() {
   assert_output ""
 }
 
-@test "($DEFINITION) an upgrade that exports and imports the data asks first" {
+@test "($DEFINITION) an upgrade that exports and imports the data is refused without being agreed to" {
   ! migrates_in_place || skip "$NEXT_DEFINITION migrates the data of $DEFINITION in place"
 
   run "$(probe_path)" write "$SERVICE"
   assert_success
 
-  run "$BIN" upgrade "$PLUGIN" "$SERVICE" --definition "$NEXT_DEFINITION" --restart-apps <<<"n"
+  # with no terminal to ask on, the answer is no
+  run "$BIN" upgrade "$PLUGIN" "$SERVICE" --definition "$NEXT_DEFINITION" --restart-apps </dev/null
   assert_failure
-  assert_output --partial "Export and import $SERVICE now?"
+  assert_output --partial "will be exported from $DEFINITION and imported into $NEXT_DEFINITION"
   assert_output --partial "nothing was changed"
   assert_output --partial "--force"
   refute_output --partial "Stopping all linked apps"

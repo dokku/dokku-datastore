@@ -59,13 +59,25 @@ func (c *SetCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *SetCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Sets the initial network for a redis service named test":              fmt.Sprintf("%s %s redis test initial-network my-network", appName, c.Name()),
-		"Sets the memory limit for a redis service named test and restarts it": fmt.Sprintf("%s %s --allow-restart redis test memory 512", appName, c.Name()),
-		"Changes the password of a postgres service named test":                fmt.Sprintf("%s %s postgres test password a-new-password", appName, c.Name()),
-		"Waits up to two minutes for every redis service":                      fmt.Sprintf("%s %s --global redis wait-timeout 120", appName, c.Name()),
+func (c *SetCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Sets the initial network for a redis service named test",
+			Command:     fmt.Sprintf("%s %s redis test initial-network my-network", appName, c.Name()),
+		},
+		{
+			Description: "Sets the memory limit for a redis service named test and restarts it",
+			Command:     fmt.Sprintf("%s %s --allow-restart redis test memory 512", appName, c.Name()),
+		},
+		{
+			Description: "Changes the password of a postgres service named test",
+			Command:     fmt.Sprintf("%s %s postgres test password a-new-password", appName, c.Name()),
+		},
+		{
+			Description: "Waits up to two minutes for every redis service",
+			Command:     fmt.Sprintf("%s %s --global redis wait-timeout 120", appName, c.Name()),
+		},
 	}
 }
 
@@ -129,11 +141,6 @@ func (c *SetCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictSet("redis")
 }
 
-// ParsedArguments parses the arguments for the command
-func (c *SetCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return internal.ParseArguments(args, c.Arguments())
-}
-
 // FlagSet returns the flag set for the command
 func (c *SetCommand) FlagSet() *flag.FlagSet {
 	f := c.Meta.FlagSet(c.Name(), command.FlagSetClient)
@@ -163,6 +170,12 @@ func (c *SetCommand) AutocompleteFlags() complete.Flags {
 
 // Run runs the command
 func (c *SetCommand) Run(args []string) int {
+	return executeRaw(c, args, c.run)
+}
+
+// run runs the command once its flags are parsed. It checks its positional
+// arguments itself.
+func (c *SetCommand) run(flags *flag.FlagSet, _ map[string]command.Argument) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGHUP,
@@ -174,20 +187,7 @@ func (c *SetCommand) Run(args []string) int {
 		cancel()
 	}()
 
-	logger := internal.Ui{Ui: c.Ui}
-	flags := c.FlagSet()
-	flags.Usage = func() {
-		logger.Help(c.Help()) //nolint:errcheck
-	}
-	if err := flags.Parse(args); err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
-
-	logger = c.Logger(c.Ui)
+	logger := c.Logger(c.Ui)
 	if err := c.ApplyAmbassadorImage(); err != nil {
 		logger.Error(internal.ErrorInput{Error: err})
 		return 1
@@ -197,13 +197,13 @@ func (c *SetCommand) Run(args []string) int {
 		return c.runGlobal(logger, flags.Args())
 	}
 
-	arguments, err := c.ParsedArguments(flags.Args())
+	arguments, err := internal.ParseArguments(flags.Args(), c.Arguments())
 	if err != nil {
 		logger.Error(internal.ErrorInput{
 			Message: command.CommandErrorText(c),
 			Error:   err,
 		})
-		return 1
+		return argumentsExitCode(err)
 	}
 
 	datastoreType := arguments["datastore-type"].StringValue()
@@ -398,7 +398,7 @@ func (c *SetCommand) runGlobal(logger internal.Ui, args []string) int {
 			Message: command.CommandErrorText(c),
 			Error:   err,
 		})
-		return 1
+		return argumentsExitCode(err)
 	}
 
 	datastoreType := arguments["datastore-type"].StringValue()

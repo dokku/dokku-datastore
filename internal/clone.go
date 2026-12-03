@@ -536,5 +536,9 @@ func copyDatabase(ctx context.Context, input CloneServiceInput, database string)
 		return fmt.Errorf("unable to close the temporary file: %w", err)
 	}
 
-	return nil
+	return WaitAfterImport(ctx, WaitForServiceInput{
+		Datastore:   input.Datastore,
+		ServiceName: input.NewServiceName,
+		Logger:      input.Logger,
+	})
 }

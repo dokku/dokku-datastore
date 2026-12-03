@@ -42,11 +42,16 @@ type PluginCommand interface {
 	FlagSet() *flag.FlagSet
 }
 
-// globalFlags are added to every command's flag set but consumed by dokku
-// before a plugin ever sees them, so they are left out of the documentation
+// globalFlags are added to every command's flag set, by the cli framework or
+// for dokku's own global flags, which dokku consumes before a plugin ever sees
+// them. They are not the command's own, so they are left out of the
+// documentation
 var globalFlags = map[string]bool{
+	"debug":    true,
 	"format":   true,
 	"no-color": true,
+	"no-input": true,
+	"no-pager": true,
 	"quiet":    true,
 	"trace":    true,
 }

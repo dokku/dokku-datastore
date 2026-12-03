@@ -39,11 +39,17 @@ func (c *EnterCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *EnterCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Enters a redis service named test":            fmt.Sprintf("%s %s redis test", appName, c.Name()),
-		"Runs a command in a redis service named test": fmt.Sprintf("%s %s redis test redis-cli --version", appName, c.Name()),
+func (c *EnterCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Enters a redis service named test",
+			Command:     fmt.Sprintf("%s %s redis test", appName, c.Name()),
+		},
+		{
+			Description: "Runs a command in a redis service named test",
+			Command:     fmt.Sprintf("%s %s redis test redis-cli --version", appName, c.Name()),
+		},
 	}
 }
 
@@ -74,11 +80,6 @@ func (c *EnterCommand) Arguments() []command.Argument {
 // AutocompleteArgs returns the autocomplete arguments for the command
 func (c *EnterCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictSet("redis")
-}
-
-// ParsedArguments parses the arguments for the command
-func (c *EnterCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return internal.ParseArguments(args, c.Arguments())
 }
 
 // FlagSet returns the flag set for the command
@@ -115,6 +116,11 @@ func (c *EnterCommand) AutocompleteFlags() complete.Flags {
 
 // Run runs the command
 func (c *EnterCommand) Run(args []string) int {
+	return execute(c, c.Ui, args, c.run)
+}
+
+// run runs the command once its flags and arguments are parsed
+func (c *EnterCommand) run(flags *flag.FlagSet, arguments map[string]command.Argument) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGHUP,
@@ -126,29 +132,8 @@ func (c *EnterCommand) Run(args []string) int {
 		cancel()
 	}()
 
-	logger := internal.Ui{Ui: c.Ui}
-	flags := c.FlagSet()
-	flags.Usage = func() {
-		logger.Help(c.Help()) //nolint:errcheck
-	}
-	if err := flags.Parse(args); err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
-
-	logger = c.Logger(c.Ui)
-
-	arguments, err := c.ParsedArguments(flags.Args())
-	if err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
+	logger := c.Logger(c.Ui)
+	var err error
 
 	datastoreType := arguments["datastore-type"].StringValue()
 	if datastoreType == "" {

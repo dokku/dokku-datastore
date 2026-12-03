@@ -48,13 +48,25 @@ func (c *ImportCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *ImportCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Imports into a redis service named test":                           fmt.Sprintf("%s %s redis test", appName, c.Name()),
-		"Imports a file on the dokku host into a redis service":             fmt.Sprintf("%s %s redis test --file /var/lib/dokku/data/storage/data.dump", appName, c.Name()),
-		"Imports into a mysql service named test with a larger packet size": fmt.Sprintf("%s %s mysql test -- --max-allowed-packet=1G", appName, c.Name()),
-		"Imports a dump of every database into a postgres service":          fmt.Sprintf("%s %s postgres test --all-databases", appName, c.Name()),
+func (c *ImportCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Imports into a redis service named test",
+			Command:     fmt.Sprintf("%s %s redis test", appName, c.Name()),
+		},
+		{
+			Description: "Imports a file on the dokku host into a redis service",
+			Command:     fmt.Sprintf("%s %s redis test --file /var/lib/dokku/data/storage/data.dump", appName, c.Name()),
+		},
+		{
+			Description: "Imports into a mysql service named test with a larger packet size",
+			Command:     fmt.Sprintf("%s %s mysql test -- --max-allowed-packet=1G", appName, c.Name()),
+		},
+		{
+			Description: "Imports a dump of every database into a postgres service",
+			Command:     fmt.Sprintf("%s %s postgres test --all-databases", appName, c.Name()),
+		},
 	}
 }
 
@@ -79,11 +91,6 @@ func (c *ImportCommand) Arguments() []command.Argument {
 // AutocompleteArgs returns the autocomplete arguments for the command
 func (c *ImportCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictSet("redis")
-}
-
-// ParsedArguments parses the arguments for the command
-func (c *ImportCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return internal.ParseArguments(args, c.Arguments())
 }
 
 // FlagSet returns the flag set for the command
@@ -111,6 +118,12 @@ func (c *ImportCommand) AutocompleteFlags() complete.Flags {
 
 // Run runs the command
 func (c *ImportCommand) Run(args []string) int {
+	return executeRaw(c, args, c.run)
+}
+
+// run runs the command once its flags are parsed. It checks its positional
+// arguments itself.
+func (c *ImportCommand) run(flags *flag.FlagSet, _ map[string]command.Argument) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGHUP,
@@ -122,29 +135,16 @@ func (c *ImportCommand) Run(args []string) int {
 		cancel()
 	}()
 
-	logger := internal.Ui{Ui: c.Ui}
-	flags := c.FlagSet()
-	flags.Usage = func() {
-		logger.Help(c.Help()) //nolint:errcheck
-	}
-	if err := flags.Parse(args); err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
-
-	logger = c.Logger(c.Ui)
+	logger := c.Logger(c.Ui)
 
 	positional, extraArgs := splitExtraArgs(flags.Args(), flags.ArgsLenAtDash())
-	arguments, err := c.ParsedArguments(positional)
+	arguments, err := internal.ParseArguments(positional, c.Arguments())
 	if err != nil {
 		logger.Error(internal.ErrorInput{
 			Message: command.CommandErrorText(c),
 			Error:   err,
 		})
-		return 1
+		return argumentsExitCode(err)
 	}
 
 	datastoreType := arguments["datastore-type"].StringValue()
@@ -214,6 +214,15 @@ func (c *ImportCommand) Run(args []string) int {
 		ExtraArgs:    extraArgs,
 		AllDatabases: c.allDatabases,
 		Database:     c.database,
+	}); err != nil {
+		logger.Error(internal.ErrorInput{Error: err})
+		return 1
+	}
+
+	if err := internal.WaitAfterImport(ctx, internal.WaitForServiceInput{
+		Datastore:   datastore,
+		ServiceName: serviceName,
+		Logger:      logger,
 	}); err != nil {
 		logger.Error(internal.ErrorInput{Error: err})
 		return 1

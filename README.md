@@ -37,77 +37,86 @@ DEFINITION=redis bats tests/sdk.bats
 ## Usage
 
 ```text
-Usage: dokku-datastore [--version] [--help] <command> [<args>]
+USAGE
+  dokku-datastore <command> [flags]
 
-Available commands are:
-    app-links                             Lists all app links for a given app
-    backup                                Backs a service up to an s3 bucket
-    backup-auth                           Stores the credentials backups are shipped with
-    backup-deauth                         Removes the stored backup credentials for a service
-    backup-logs                           Shows the log of a service's scheduled backups
-    backup-schedule                       Schedules a recurring backup of a service to an s3 bucket, optionally under --id
-    backup-schedule-cat                   Prints the crontab line of a service's scheduled backups, or one named with --id
-    backup-set-encryption                 Encrypts future backups of a service with a passphrase
-    backup-set-public-key-encryption      Encrypts future backups of a service with a gpg public key
-    backup-unschedule                     Removes a scheduled backup, or every one with --all
-    backup-unset-encryption               Removes the backup passphrase for a service
-    backup-unset-public-key-encryption    Removes the backup public key for a service
-    clone                                 Clones a service onto a new one
-    connect                               Connects to a service with its native client
-    create                                Creates a new datastore service
-    create-database                       Creates a database in a service
-    create-user                           Creates a user in a service
-    destroy                               Destroys a datastore service
-    destroy-database                      Destroys a database created in a service
-    destroy-user                          Destroys a user created in a service
-    enter                                 Enters a service or runs a command in it
-    exists                                Checks if a service exists
-    export                                Exports a service's data to stdout or a file
-    expose                                Exposes a service
-    generate                              Writes the files a plugin derives from its datastore definition
-    import                                Imports data into a service from stdin or a file
-    info                                  Gets information about a service
-    invoke                                Invokes a datastore's own command against a service
-    label                                 Adds docker labels to a service
-    link                                  Links a service to an app
-    link-migrate                          Moves linked apps off the deprecated docker link and onto a network
-    linked                                Checks if a service is linked to an app
-    links                                 Lists all apps that are linked to a given service
-    list                                  Lists all services of a given datastore type
-    logs                                  Gets the logs of a service
-    mount                                 Mounts a host path or docker volume into a service
-    pause                                 Pauses a service
-    promote                               Promotes a linked service to the default config variable for an app
-    readme                                Writes a datastore plugin's readme to stdout
-    reexpose                              Applies a service's expose settings to its exposed ports
-    reset                                 Deletes all data in a datastore service
-    restart                               Restarts a service
-    set                                   Sets or clears a property for a service
-    set-user-password                     Changes the password of a user created in a service
-    start                                 Starts a service
-    stop                                  Stops a service and removes the container
-    trigger                               Runs a dokku trigger a datastore implements
-    trigger-backup-service-export         Writes a service into the scope directory of a dokku backup
-    trigger-backup-service-import         Restores a service from the scope directory of a dokku backup
-    trigger-cron-entries                  Lists the scheduled backups dokku writes into its crontab
-    trigger-help                          Prints the help a dokku plugin's commands script is asked for
-    trigger-install                       Prepares the host for a datastore plugin
-    trigger-namespace-help                Prints the help a plugin serving every datastore is asked for
-    trigger-post-app-clone-setup          Copies an app's service links onto its clone
-    trigger-post-app-rename-setup         Carries an app's service links across a rename
-    trigger-post-container-create         Attaches a new app container to the networks of its links
-    trigger-pre-build                     Starts the services and link networks an app needs before it is built
-    trigger-pre-delete                    Unlinks an app from every service before it is deleted
-    trigger-pre-release-builder           Starts the services and link networks an app needs before it is released
-    trigger-pre-restore                   Starts every linked service and its link networks before apps are restored
-    trigger-pre-start                     Starts the services and link networks an app needs before it starts
-    trigger-service-list                  Lists the services other dokku plugins can see
-    unexpose                              Unexposes a service
-    unlabel                               Removes one or all labels from a service
-    unlink                                Unlinks a service from an app
-    unmount                               Removes one or all mounts from a service
-    upgrade                               Upgrades a service to a different image version
-    version                               Return the version of the binary
+COMMANDS
+  app-links                            Lists all app links for a given app
+  backup                               Backs a service up to an s3 bucket
+  backup-auth                          Stores the credentials backups are shipped with
+  backup-deauth                        Removes the stored backup credentials for a service
+  backup-logs                          Shows the log of a service's scheduled backups
+  backup-schedule                      Schedules a recurring backup of a service to an s3 bucket
+  backup-schedule-cat                  Prints the crontab line of a service's scheduled backup
+  backup-set-encryption                Encrypts future backups of a service with a passphrase
+  backup-set-public-key-encryption     Encrypts future backups of a service with a gpg public key
+  backup-unschedule                    Removes the backup schedule for a service
+  backup-unset-encryption              Removes the backup passphrase for a service
+  backup-unset-public-key-encryption   Removes the backup public key for a service
+  clone                                Clones a service onto a new one
+  completion                           Print or install the shell completion script
+  connect                              Connects to a service with its native client
+  create                               Creates a new datastore service
+  create-database                      Creates a database in a service
+  create-user                          Creates a user in a service
+  destroy                              Destroys a datastore service
+  destroy-database                     Destroys a database created in a service
+  destroy-user                         Destroys a user created in a service
+  enter                                Enters a service or runs a command in it
+  examples                             Show examples for every command
+  exists                               Checks if a service exists
+  export                               Exports a service's data to stdout or a file
+  expose                               Exposes a service
+  generate                             Writes the files a plugin derives from its datastore definition
+  import                               Imports data into a service from stdin or a file
+  info                                 Gets information about a service
+  invoke                               Invokes a datastore's own command against a service
+  label                                Adds docker labels to a service
+  link                                 Links a service to an app
+  link-migrate                         Moves linked apps off the deprecated docker link and onto a network
+  linked                               Checks if a service is linked to an app
+  links                                Lists all apps that are linked to a given service
+  list                                 Lists all services of a given datastore type
+  logs                                 Gets the logs of a service
+  mount                                Mounts a host path or docker volume into a service
+  pause                                Pauses a service
+  promote                              Promotes a linked service to the default config variable for an app
+  readme                               Writes a datastore plugin's readme to stdout
+  reexpose                             Applies a service's expose settings to its exposed ports
+  reset                                Deletes all data in a datastore service
+  restart                              Restarts a service
+  set                                  Sets or clears a property for a service
+  set-user-password                    Changes the password of a user created in a service
+  start                                Starts a service
+  stop                                 Stops a service and removes the container
+  trigger                              Runs a dokku trigger a datastore implements
+  trigger-backup-service-export        Writes a service into the scope directory of a dokku backup
+  trigger-backup-service-import        Restores a service from the scope directory of a dokku backup
+  trigger-cron-entries                 Lists the scheduled backups dokku writes into its crontab
+  trigger-help                         Prints the help a dokku plugin's commands script is asked for
+  trigger-install                      Prepares the host for a datastore plugin
+  trigger-namespace-help               Prints the help a plugin serving every datastore is asked for
+  trigger-post-app-clone-setup         Copies an app's service links onto its clone
+  trigger-post-app-rename-setup        Carries an app's service links across a rename
+  trigger-post-container-create        Attaches a new app container to the networks of its links
+  trigger-pre-build                    Starts the services and link networks an app needs before it is built
+  trigger-pre-delete                   Unlinks an app from every service before it is deleted
+  trigger-pre-release-builder          Starts the services and link networks an app needs before it is released
+  trigger-pre-restore                  Starts every linked service and its link networks before apps are restored
+  trigger-pre-start                    Starts the services and link networks an app needs before it starts
+  trigger-service-list                 Lists the services other dokku plugins can see
+  unexpose                             Unexposes a service
+  unlabel                              Removes one or all labels from a service
+  unlink                               Unlinks a service from an app
+  unmount                              Removes one or all mounts from a service
+  upgrade                              Upgrades a service to a different image version
+  version                              Return the version of the binary
+
+OPTIONS
+  -h, --help      show help for the app or a command
+  -v, --version   show the version
+
+Run 'dokku-datastore help <command>' or 'dokku-datastore <command> --help' for more information on a command.
 ```
 
 ## Definitions a plugin ships

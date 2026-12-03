@@ -61,19 +61,43 @@ func Run(input RunInput) int {
 		version = input.Version
 	}
 
-	ctx := context.Background()
-	commandMeta := command.SetupRun(ctx, appName, Version(), input.Args)
-	commandMeta.Ui = command.HumanZerologUiWithFields(commandMeta.Ui, make(map[string]interface{}, 0))
-	c := cli.NewCLI(appName, Version())
-	c.Args = input.Args
-	c.Commands = command.Commands(ctx, commandMeta, Commands)
-	exitCode, err := c.Run()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error executing CLI: %s\n", err.Error())
-		return 1
+	return command.Main(context.Background(), appName, Version(), linkQuerystringArgs(input.Args), Commands,
+		command.WithUi(func(u cli.Ui) cli.Ui {
+			return command.HumanZerologUiWithFields(u, make(map[string]interface{}, 0))
+		}),
+	)
+}
+
+// linkQuerystringArgs spells link's -q shorthand for --querystring out in
+// full. The framework reads -q as --quiet wherever it appears before it runs a
+// command, and link has taken -q for its querystring since the bash datastore
+// plugins.
+func linkQuerystringArgs(args []string) []string {
+	name := slices.IndexFunc(args, func(arg string) bool {
+		return !strings.HasPrefix(arg, "-")
+	})
+	if name == -1 || args[name] != "link" {
+		return args
 	}
 
-	return exitCode
+	rewritten := slices.Clone(args[:name+1])
+	for i := name + 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return append(rewritten, args[i:]...)
+		case arg == "-q":
+			rewritten = append(rewritten, "--querystring")
+		case strings.HasPrefix(arg, "-q="):
+			rewritten = append(rewritten, "--querystring="+strings.TrimPrefix(arg, "-q="))
+		case strings.HasPrefix(arg, "-q"):
+			rewritten = append(rewritten, "--querystring="+strings.TrimPrefix(arg, "-q"))
+		default:
+			rewritten = append(rewritten, arg)
+		}
+	}
+
+	return rewritten
 }
 
 // Version is the version of dokku-datastore that is running: the one Run was

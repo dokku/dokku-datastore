@@ -276,7 +276,11 @@ func migrateOnto(ctx context.Context, input migrateServiceInput, plan migration,
 		return fmt.Errorf("unable to import into %s: %w", upgrade.ServiceName, err)
 	}
 
-	return nil
+	return WaitAfterImport(ctx, WaitForServiceInput{
+		Datastore:   input.Target,
+		ServiceName: upgrade.ServiceName,
+		Logger:      upgrade.Logger,
+	})
 }
 
 // startToRead starts a service that is not running and waits for it, since

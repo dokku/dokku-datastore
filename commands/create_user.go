@@ -2,7 +2,6 @@ package commands
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/dokku/dokku-datastore/internal"
 
@@ -35,11 +34,17 @@ func (c *CreateUserCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *CreateUserCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Creates a user named painter in a postgres service named lollipop": fmt.Sprintf("%s %s postgres lollipop painter", appName, c.Name()),
-		"Creates it with a password of your own":                            fmt.Sprintf("%s %s postgres lollipop painter SOME_PASSWORD", appName, c.Name()),
+func (c *CreateUserCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Creates a user named painter in a postgres service named lollipop",
+			Command:     fmt.Sprintf("%s %s postgres lollipop painter", appName, c.Name()),
+		},
+		{
+			Description: "Creates it with a password of your own",
+			Command:     fmt.Sprintf("%s %s postgres lollipop painter SOME_PASSWORD", appName, c.Name()),
+		},
 	}
 }
 
@@ -66,11 +71,6 @@ func (c *CreateUserCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictSet("postgres")
 }
 
-// ParsedArguments parses the arguments for the command
-func (c *CreateUserCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return internal.ParseArguments(args, c.Arguments())
-}
-
 // FlagSet returns the flag set for the command
 func (c *CreateUserCommand) FlagSet() *flag.FlagSet {
 	f := c.Meta.FlagSet(c.Name(), command.FlagSetClient)
@@ -88,31 +88,14 @@ func (c *CreateUserCommand) AutocompleteFlags() complete.Flags {
 
 // Run runs the command
 func (c *CreateUserCommand) Run(args []string) int {
+	return execute(c, c.Ui, args, c.run)
+}
+
+// run runs the command once its flags and arguments are parsed
+func (c *CreateUserCommand) run(flags *flag.FlagSet, arguments map[string]command.Argument) int {
 	ctx := cancelOnSignal()
 
-	logger := internal.Ui{Ui: c.Ui}
-	flags := c.FlagSet()
-	flags.Usage = func() {
-		logger.Help(c.Help()) //nolint:errcheck
-	}
-	if err := flags.Parse(args); err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
-
-	logger = c.Logger(c.Ui)
-
-	arguments, err := c.ParsedArguments(flags.Args())
-	if err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
+	logger := c.Logger(c.Ui)
 
 	datastore, serviceName, code, ok := resolveAccountService(ctx, c, logger, arguments, c.Name())
 	if !ok {

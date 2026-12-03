@@ -88,10 +88,13 @@ func (c *UpgradeCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *UpgradeCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Upgrades a redis service named test": fmt.Sprintf("%s %s redis test --image-version 8.8.0", appName, c.Name()),
+func (c *UpgradeCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Upgrades a redis service named test",
+			Command:     fmt.Sprintf("%s %s redis test --image-version 8.8.0", appName, c.Name()),
+		},
 	}
 }
 
@@ -116,11 +119,6 @@ func (c *UpgradeCommand) Arguments() []command.Argument {
 // AutocompleteArgs returns the autocomplete arguments for the command
 func (c *UpgradeCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictSet("redis")
-}
-
-// ParsedArguments parses the arguments for the command
-func (c *UpgradeCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return internal.ParseArguments(args, c.Arguments())
 }
 
 // FlagSet returns the flag set for the command
@@ -170,6 +168,11 @@ func (c *UpgradeCommand) AutocompleteFlags() complete.Flags {
 
 // Run runs the command
 func (c *UpgradeCommand) Run(args []string) int {
+	return execute(c, c.Ui, args, c.run)
+}
+
+// run runs the command once its flags and arguments are parsed
+func (c *UpgradeCommand) run(flags *flag.FlagSet, arguments map[string]command.Argument) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGHUP,
@@ -181,31 +184,9 @@ func (c *UpgradeCommand) Run(args []string) int {
 		cancel()
 	}()
 
-	logger := internal.Ui{Ui: c.Ui}
-	flags := c.FlagSet()
-	flags.Usage = func() {
-		logger.Help(c.Help()) //nolint:errcheck
-	}
-	if err := flags.Parse(args); err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
-
-	logger = c.Logger(c.Ui)
+	logger := c.Logger(c.Ui)
 	if err := c.ApplyAmbassadorImage(); err != nil {
 		logger.Error(internal.ErrorInput{Error: err})
-		return 1
-	}
-
-	arguments, err := c.ParsedArguments(flags.Args())
-	if err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
 		return 1
 	}
 

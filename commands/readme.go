@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/dokku/dokku-datastore/internal"
 	"github.com/dokku/dokku-datastore/internal/service"
@@ -41,10 +40,13 @@ func (c *ReadmeCommand) Help() string {
 }
 
 // Examples returns the examples for the command
-func (c *ReadmeCommand) Examples() map[string]string {
-	appName := os.Getenv("CLI_APP_NAME")
-	return map[string]string{
-		"Generates the readme for the redis plugin": fmt.Sprintf("%s %s redis", appName, c.Name()),
+func (c *ReadmeCommand) Examples() []command.Example {
+	appName := c.AppName()
+	return []command.Example{
+		{
+			Description: "Generates the readme for the redis plugin",
+			Command:     fmt.Sprintf("%s %s redis", appName, c.Name()),
+		},
 	}
 }
 
@@ -63,11 +65,6 @@ func (c *ReadmeCommand) Arguments() []command.Argument {
 // AutocompleteArgs returns the autocomplete arguments for the command
 func (c *ReadmeCommand) AutocompleteArgs() complete.Predictor {
 	return complete.PredictSet("redis")
-}
-
-// ParsedArguments parses the arguments for the command
-func (c *ReadmeCommand) ParsedArguments(args []string) (map[string]command.Argument, error) {
-	return internal.ParseArguments(args, c.Arguments())
 }
 
 // FlagSet returns the flag set for the command
@@ -91,33 +88,16 @@ func (c *ReadmeCommand) AutocompleteFlags() complete.Flags {
 
 // Run runs the command
 func (c *ReadmeCommand) Run(args []string) int {
-	logger := internal.Ui{Ui: c.Ui}
-	flags := c.FlagSet()
-	flags.Usage = func() {
-		logger.Help(c.Help()) //nolint:errcheck
-	}
-	if err := flags.Parse(args); err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
-		return 1
-	}
+	return execute(c, c.Ui, args, c.run)
+}
 
-	logger = c.Logger(c.Ui)
+// run runs the command once its flags and arguments are parsed
+func (c *ReadmeCommand) run(flags *flag.FlagSet, arguments map[string]command.Argument) int {
+	logger := c.Logger(c.Ui)
 
 	// the readme is markdown written into a file, with nothing to put in json
 	if c.format == "json" {
 		logger.Error(internal.ErrorInput{Error: errTextOnly(c.Name())})
-		return 1
-	}
-
-	arguments, err := c.ParsedArguments(flags.Args())
-	if err != nil {
-		logger.Error(internal.ErrorInput{
-			Message: command.CommandErrorText(c),
-			Error:   err,
-		})
 		return 1
 	}
 
