@@ -18,7 +18,7 @@ typesense() {
 # the port answers before the server is ready, and a request made then is
 # refused, so every action waits for it first
 for _ in $(seq 1 60); do
-  typesense "http://127.0.0.1:8108/health" | grep -q '"ok":true' && break
+  grep -q '"ok":true' <<<"$(typesense "http://127.0.0.1:8108/health")" && break
   sleep 1
 done
 
