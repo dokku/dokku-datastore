@@ -255,11 +255,11 @@ func TestRenderLeavesOutAnEnvironmentVariableThatRendersEmpty(t *testing.T) {
 	}
 }
 
-// Elasticsearch's heap is the service memory when there is one. Otherwise it
-// sizes its heap from the container's memory limit, so a service with one is
-// left to do that. One with no limit would take half the host, so its heap is
-// held to 512m.
-func TestElasticsearchHeapFollowsTheMemoryLimit(t *testing.T) {
+// Elasticsearch's and opensearch's heap is the service memory when there is one.
+// Otherwise each sizes its heap from the container's memory limit, so a service
+// with one is left to do that. One with no limit would take half the host, so its
+// heap is held to 512m.
+func TestHeapFollowsTheMemoryLimit(t *testing.T) {
 	loaded, err := registry.Load(registry.LoadInput{})
 	if err != nil {
 		t.Fatalf("unable to load the registry: %s", err)
@@ -277,7 +277,15 @@ func TestElasticsearchHeapFollowsTheMemoryLimit(t *testing.T) {
 		{name: "a service memory and a limit", memory: "1024", serviceMemory: "256", expected: "-Xms256m -Xmx256m"},
 	}
 
-	for _, variant := range []string{"elasticsearch-7", "elasticsearch-8", "elasticsearch-9"} {
+	variables := map[string]string{
+		"elasticsearch-7": "ES_JAVA_OPTS",
+		"elasticsearch-8": "ES_JAVA_OPTS",
+		"elasticsearch-9": "ES_JAVA_OPTS",
+		"opensearch-2":    "OPENSEARCH_JAVA_OPTS",
+		"opensearch-3":    "OPENSEARCH_JAVA_OPTS",
+	}
+
+	for variant, variable := range variables {
 		found, ok := loaded.Definition(variant)
 		if !ok {
 			t.Fatalf("expected a %s definition", variant)
@@ -289,11 +297,11 @@ func TestElasticsearchHeapFollowsTheMemoryLimit(t *testing.T) {
 					Definition: found,
 					Scope: definition.Scope{
 						ServiceName:   "lollipop",
-						ContainerName: "dokku.elasticsearch.lollipop",
-						Image:         "elasticsearch",
-						ImageVersion:  "7.17.28",
-						HostRoot:      "/var/lib/dokku/services/elasticsearch/lollipop",
-						ServiceRoot:   "/var/lib/dokku/services/elasticsearch/lollipop",
+						ContainerName: "dokku." + found.Dokku.Plugin + ".lollipop",
+						Image:         found.DefaultImage,
+						ImageVersion:  found.DefaultImageVersion,
+						HostRoot:      "/var/lib/dokku/services/" + found.Dokku.Plugin + "/lollipop",
+						ServiceRoot:   "/var/lib/dokku/services/" + found.Dokku.Plugin + "/lollipop",
 						Memory:        test.memory,
 						ServiceMemory: test.serviceMemory,
 					},
@@ -302,8 +310,8 @@ func TestElasticsearchHeapFollowsTheMemoryLimit(t *testing.T) {
 					t.Fatalf("unable to render: %s", err)
 				}
 
-				if actual := args.Env["ES_JAVA_OPTS"]; actual != test.expected {
-					t.Errorf("expected ES_JAVA_OPTS %q, got %q", test.expected, actual)
+				if actual := args.Env[variable]; actual != test.expected {
+					t.Errorf("expected %s %q, got %q", variable, test.expected, actual)
 				}
 			})
 		}

@@ -1,0 +1,307 @@
+---
+services:
+  opensearch:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # both named here rather than in opensearch.yml, so that they follow a moved
+    # volume. A snapshot repository is only allowed under path.repo, which is
+    # what export and import go through
+    command:
+      - opensearch
+      - "-Epath.data={{ .Target.data }}"
+      - "-Epath.repo={{ .Target.snapshots }}"
+
+    environment:
+      # the demo configuration is a certificate and a set of accounts everyone
+      # has, where the pre create hook makes ones of the service's own
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI: "true"
+
+      # the heap is the service memory when the service has one. Otherwise,
+      # with a memory limit, it is half of that, which the pre create hook puts
+      # in jvm.options, and with none it would be half the host, so it is held
+      # to 512m. An unset limit reaches a template as nothing, and a value that
+      # renders to nothing is left out, which keeps a custom OPENSEARCH_JAVA_OPTS
+      # from being cleared on a service that has a limit.
+      OPENSEARCH_JAVA_OPTS: "{{ if .ServiceMemory }}-Xms{{ .ServiceMemory }}m -Xmx{{ .ServiceMemory }}m{{ else if not .Memory }}-Xms512m -Xmx512m{{ end }}"
+
+    volumes:
+      # this mounts over the directory the image keeps its own configuration
+      # in, which is why the pre create hook copies that configuration out
+      # first
+      - type: bind
+        source: "{{ .HostRoot }}/config"
+        target: /usr/share/opensearch/config
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /usr/share/opensearch/data
+      # empty but for while an export or import runs
+      - type: bind
+        source: "{{ .HostRoot }}/snapshots"
+        target: /usr/share/opensearch/snapshots
+
+    configs:
+      - source: opensearch_yml
+        target: /usr/share/opensearch/config/opensearch.yml
+      - source: security_config_yml
+        target: /usr/share/opensearch/config/opensearch-security/config.yml
+
+    ports:
+      - name: native
+        target: 9200
+        primary: true
+
+configs:
+  # both are seeded before the image's own configuration is copied out, so these
+  # are what the service runs with and the rest of the directory is whatever the
+  # image ships
+  opensearch_yml:
+    content: |
+      node.name: {{ .ContainerName }}-1
+      cluster.name: {{ .ContainerName }}-cluster
+      discovery.type: single-node
+      network.host: 0.0.0.0
+
+      # the port nodes talk to each other on, which a service of one has no use
+      # for. It has to be encrypted whether or not anything reaches it
+      transport.host: 127.0.0.1
+      plugins.security.nodes_dn: ["CN=dokku"]
+      plugins.security.ssl.transport.enforce_hostname_verification: false
+      plugins.security.ssl.transport.keystore_type: PKCS12
+      plugins.security.ssl.transport.keystore_filepath: dokku-transport.p12
+      plugins.security.ssl.transport.truststore_type: PKCS12
+      plugins.security.ssl.transport.truststore_filepath: dokku-truststore.p12
+
+      # the accounts are read from opensearch-security when the service first
+      # starts, and are kept in its data from then on
+      plugins.security.allow_default_init_securityindex: true
+      plugins.security.restapi.roles_enabled: [all_access]
+
+  # a search of every index answers with the ones a user can read, rather than
+  # being refused for the ones the server keeps for itself
+  security_config_yml:
+    content: |
+      _meta:
+        type: config
+        config_version: 2
+      config:
+        dynamic:
+          do_not_fail_on_forbidden: true
+          http:
+            anonymous_auth_enabled: false
+          authc:
+            basic_internal_auth_domain:
+              http_enabled: true
+              transport_enabled: true
+              order: 0
+              http_authenticator:
+                type: basic
+                challenge: true
+              authentication_backend:
+                type: intern
+
+x-dokku:
+  plugin: opensearch
+  title: OpenSearch
+
+  # http rather than opensearch: a linked app talks to it over http
+  scheme: http
+  alias: OPENSEARCH
+
+  dsn: "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}"
+
+  # opensearch maps its indices into memory and will not start on a host whose
+  # limit is the usual default, so the host is asked before anything is made
+  # rather than after the container has failed
+  requirements:
+    - sysctl: vm.max_map_count
+      minimum: 262144
+      message: >-
+        vm.max_map_count is too low for OpenSearch. Raise it with:
+        echo 'vm.max_map_count=262144' | sudo tee -a /etc/sysctl.conf; sudo sysctl -p
+
+  wait: native
+
+  # opensearch takes longer to answer than the probe's own default allows
+  wait_timeout: 60
+
+  # the heap is fixed when the jvm starts, so there is no change to declare and
+  # a new size waits for the container to be made again. There is no default
+  # either, which leaves the heap to the memory limit
+  service_memory: {}
+
+  # every account is made beside the service in its own image, which has the
+  # tool that hashes a password. A user can read and write every index, and
+  # cannot manage the server or its accounts. There are no databases to make:
+  # an index is made by writing to it.
+  users:
+    default: "{{ .ServiceName }}"
+    secret: password
+    # the one name the image's configuration gives a role of the server's own to
+    reserved: [kibanaserver]
+    create:
+      mode: sidecar
+      exec: ["dokku-opensearch-users", "create", "{{ .Args.user }}"]
+      env:
+        OPENSEARCH_USER: "{{ .ServiceName }}"
+        OPENSEARCH_PASSWORD: "{{ .Secret.password }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+    destroy:
+      mode: sidecar
+      exec: ["dokku-opensearch-users", "destroy", "{{ .Args.user }}"]
+      env:
+        OPENSEARCH_USER: "{{ .ServiceName }}"
+        OPENSEARCH_PASSWORD: "{{ .Secret.password }}"
+    change:
+      mode: sidecar
+      exec: ["dokku-opensearch-users", "change", "{{ .Args.user }}"]
+      env:
+        OPENSEARCH_USER: "{{ .ServiceName }}"
+        OPENSEARCH_PASSWORD: "{{ .Secret.password }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+
+  secrets:
+    password:
+      file: PASSWORD
+      # a hash only covers the first 72 characters of a password
+      length: 32
+      env: SERVICE_PASSWORD
+      change:
+        mode: sidecar
+        exec: ["dokku-opensearch-users", "change", "{{ .ServiceName }}"]
+        env:
+          OPENSEARCH_USER: "{{ .ServiceName }}"
+          OPENSEARCH_PASSWORD: "{{ .Secret.password }}"
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    pre_create:
+      # run as root with the image's entrypoint cleared, since the entrypoint
+      # would start opensearch rather than run this
+      user: "0"
+      entrypoint: ""
+      volumes:
+        - type: bind
+          source: "{{ .HostRoot }}/config"
+          target: /seed
+        - type: bind
+          source: "{{ .HostRoot }}/data"
+          target: /seed-data
+        - type: bind
+          source: "{{ .HostRoot }}/snapshots"
+          target: /seed-snapshots
+      exec:
+        - bash
+        - -c
+        - |
+          set -eo pipefail
+          home=/usr/share/opensearch
+          keytool="$home/jdk/bin/keytool"
+          group="$(stat -c %g /seed)"
+
+          # -n so that nothing already there is replaced, which is what leaves
+          # the seeded files and an operator's edits alone
+          cp -Rn "$home/config/." /seed/ 2>/dev/null || true
+
+          # all but jvm.options, which names options another major's java may
+          # refuse to start with. An operator's own go in jvm.options.d. The heap
+          # it fixes at 1g is made half the memory there is instead, which any
+          # heap the service is given overrides
+          sed -e 's/^-Xms.*/-XX:InitialRAMPercentage=50/' -e 's/^-Xmx.*/-XX:MaxRAMPercentage=50/' \
+            "$home/config/jvm.options" >/seed/jvm.options
+
+          if [ ! -f /seed/dokku-truststore.p12 ]; then
+            rm -f /seed/dokku-transport.p12
+            "$keytool" -genkeypair -alias dokku -keyalg RSA -keysize 2048 -validity 36500 -dname CN=dokku \
+              -storetype PKCS12 -keystore /seed/dokku-transport.p12 -storepass changeit 2>/dev/null
+            "$keytool" -exportcert -alias dokku -keystore /seed/dokku-transport.p12 -storepass changeit 2>/dev/null |
+              "$keytool" -importcert -noprompt -alias dokku -storetype PKCS12 \
+                -keystore /seed/dokku-truststore.p12 -storepass changeit 2>/dev/null
+          fi
+
+          # the service's account and nothing else, where the image ships ones
+          # whose passwords are published. Only read by a service with no data,
+          # which may have been given the configuration of one restored from a
+          # backup, and with it a password it no longer has
+          if [ -z "$(ls -A /seed-data)" ]; then
+            hash="$(OPENSEARCH_JAVA_HOME="$home/jdk" bash "$home/plugins/opensearch-security/tools/hash.sh" -env SERVICE_PASSWORD | tail -n 1)"
+            cat >/seed/opensearch-security/internal_users.yml <<EOF
+          _meta:
+            type: internalusers
+            config_version: 2
+          "$SERVICE_USER":
+            hash: "$hash"
+            backend_roles: [admin]
+          EOF
+          fi
+
+          # owned by the user the image runs as, and left readable by dokku,
+          # which copies the configuration into a backup. The group is kept by
+          # what the server writes there later
+          chown -R "1000:$group" /seed /seed-data /seed-snapshots
+          chmod -R g+rX /seed
+          chmod g+s /seed
+      env:
+        SERVICE_USER: "{{ .ServiceName }}"
+        SERVICE_PASSWORD: "{{ .Secret.password }}"
+
+    # the port answers a little before the server takes the service's account,
+    # so a create waits for that as well
+    post_create:
+      mode: sidecar
+      exec: ["dokku-opensearch-users", "wait"]
+      env:
+        OPENSEARCH_USER: "{{ .ServiceName }}"
+        OPENSEARCH_PASSWORD: "{{ .Secret.password }}"
+
+  # no connect: opensearch speaks http, and its image ships no client to connect
+  # with
+  commands:
+    # each runs beside the service, in an image dokku already ships that has
+    # python, with the service's volumes, since the server writes a snapshot to
+    # its own filesystem
+    export:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-opensearch-data", "export"]
+      env:
+        OPENSEARCH_USER: "{{ .ServiceName }}"
+        OPENSEARCH_PASSWORD: "{{ .Secret.password }}"
+        OPENSEARCH_SNAPSHOTS: "{{ .Target.snapshots }}"
+
+    import:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      stdin: true
+      exec: ["dokku-opensearch-data", "import"]
+      env:
+        OPENSEARCH_USER: "{{ .ServiceName }}"
+        OPENSEARCH_PASSWORD: "{{ .Secret.password }}"
+        OPENSEARCH_SNAPSHOTS: "{{ .Target.snapshots }}"
+
+    reset:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-opensearch-data", "reset"]
+      env:
+        OPENSEARCH_USER: "{{ .ServiceName }}"
+        OPENSEARCH_PASSWORD: "{{ .Secret.password }}"
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: What an export holds
+      body: |
+        an export holds every index and data stream an app made, along with the index templates, component templates and ingest pipelines of the service.
+        users are left out, and so is anything the server keeps for itself.
+        an import replaces every index and data stream in the service.
+        it keeps a copy of the data while it runs, and puts that back if the import fails, so the host needs room for both.
+        dokku {{.Command "export"}} lollipop > data.tar
+        dokku {{.Command "import"}} lollipop < data.tar
+
+    - title: Setting java options
+      body: |
+        '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/config/jvm.options' is replaced with the one in the image when the service is upgraded.
+        options of your own are kept in a file ending in '.options' in '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/config/jvm.options.d' instead.
+        they are read when the service is restarted:
+        dokku {{.Command "restart"}} lollipop

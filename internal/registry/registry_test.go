@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -686,6 +687,37 @@ func TestElasticsearchLeavesTheHeapToTheMemoryLimit(t *testing.T) {
 	}
 }
 
+// Opensearch's majors differ in nothing but the image they run, so that a service
+// upgraded from one to the other keeps the configuration and the scripts it had.
+func TestOpensearchVersionsDifferOnlyInTheirImage(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	for imageVersion, expected := range map[string]string{"2.19.8": "opensearch-2", "3.10.1": "opensearch-3", "": "opensearch-3"} {
+		found, err := loaded.For("opensearch", imageVersion)
+		if err != nil {
+			t.Fatalf("unable to select a definition: %s", err)
+		}
+
+		if found.Name != expected {
+			t.Errorf("expected %s for version %q, got %s", expected, imageVersion, found.Name)
+		}
+	}
+
+	two, _ := loaded.Definition("opensearch-2")
+	three, _ := loaded.Definition("opensearch-3")
+
+	if !reflect.DeepEqual(two.Rootfs, three.Rootfs) {
+		t.Error("expected both majors to ship the same scripts")
+	}
+
+	if !reflect.DeepEqual(two.Service, three.Service) || !reflect.DeepEqual(two.Configs, three.Configs) || !reflect.DeepEqual(two.Dokku, three.Dokku) {
+		t.Error("expected both majors to declare the same service")
+	}
+}
+
 // Solr moved where it keeps its cores in eight, which is the whole reason the
 // two lines have definitions of their own: the same data directory has to be
 // mounted somewhere different.
@@ -977,6 +1009,7 @@ func TestTheDefaultIsTheNewestPlainDefinition(t *testing.T) {
 	// spelled out, so that a change to any of these names the datastore it moved
 	expected := map[string]string{
 		"elasticsearch": "elasticsearch-9",
+		"opensearch":    "opensearch-3",
 		"postgres":      "postgres-19",
 		"redis":         "redis",
 		"solr":          "solr-8",
@@ -2724,6 +2757,8 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"mysql":                     {"config", "data"},
 		"nats":                      {},
 		"omnisci":                   {"data"},
+		"opensearch-2":              {"config", "data", "snapshots"},
+		"opensearch-3":              {"config", "data", "snapshots"},
 		"postgres-14":               postgres,
 		"postgres-15":               postgres,
 		"postgres-16":               postgres,
@@ -3171,8 +3206,9 @@ func TestServiceMemoryIsDeclaredWhereItIsRead(t *testing.T) {
 
 // Memcached's cache is held to the 64 megabytes the bash plugin gave it, now as
 // a value a new service records rather than one its container limit stood in
-// for. Redis, valkey and elasticsearch keep their own behaviour until they are
-// given one, and only redis and valkey are told a new value while they run.
+// for. Redis, valkey, elasticsearch and opensearch keep their own behaviour until
+// they are given one, and only redis and valkey are told a new value while they
+// run.
 func TestServiceMemoryDefaults(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3190,6 +3226,8 @@ func TestServiceMemoryDefaults(t *testing.T) {
 		{name: "elasticsearch-7", defaultMB: 0, changeable: false},
 		{name: "elasticsearch-8", defaultMB: 0, changeable: false},
 		{name: "elasticsearch-9", defaultMB: 0, changeable: false},
+		{name: "opensearch-2", defaultMB: 0, changeable: false},
+		{name: "opensearch-3", defaultMB: 0, changeable: false},
 	}
 
 	for _, test := range tests {
@@ -3217,7 +3255,8 @@ func TestServiceMemoryDefaults(t *testing.T) {
 // Which datastores a service can hold more than one database and user of is a
 // decision, so it is pinned here rather than left to whichever definitions
 // happen to declare it. Redis and valkey have a fixed set of databases rather
-// than ones they make, and solr and rethinkdb have databases but no users to give them to.
+// than ones they make, solr and rethinkdb have databases but no users to give them
+// to, and opensearch has users but no databases.
 func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3235,6 +3274,7 @@ func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 		"mongo":      {makes: true, users: true},
 		"mysql":      {makes: true, users: true},
 		"omnisci":    {makes: true, users: true},
+		"opensearch": {users: true},
 		"postgres":   {makes: true, users: true},
 		"rabbitmq":   {makes: true, users: true},
 		"redis":      {fixed: 16, users: true},

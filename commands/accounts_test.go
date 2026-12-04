@@ -41,6 +41,8 @@ func TestAccountFlagsAreDocumentedWhereTheyAreTaken(t *testing.T) {
 		"solr":      {database: true, dumpsDatabase: true},
 		"memcached": {},
 		"valkey":    {database: true, user: true},
+
+		"opensearch": {user: true},
 	}
 
 	for name, expected := range tests {

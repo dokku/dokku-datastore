@@ -866,14 +866,18 @@ dokku {{.Command "link"}} lollipop playground --database 3
 {{- if .Users}}
 
 an app can be linked as a user made with create-user rather than as the service's own
-with the '--user' flag, which can be combined with the '--database' flag:
+with the '--user' flag{{if .Databases}}, which can be combined with the '--database' flag{{end}}:
 dokku {{.Command "link"}} lollipop playground --user painter
 {{- end}}
 {{- if or .Databases .Users}}
 
-the database and user a link was made on are recorded, so unlink, promote and a
+{{if .Databases}}the database and user a link was made on are recorded, so unlink, promote and a
 password change find the url they gave the app. an app that is already linked has
 to be unlinked and linked again to move it to another database or user.
+{{- else}}the user a link was made as is recorded, so unlink, promote and a password change
+find the url it gave the app. an app that is already linked has to be unlinked and
+linked again to move it to another user.
+{{- end}}
 {{- end}}`
 }
 
@@ -1597,7 +1601,7 @@ func (c *CreateUserCommand) Usage() string {
 func (c *CreateUserCommand) Documentation() string {
 	return `create a user named 'painter' in the running 'lollipop' service, with a generated password
 dokku {{.Command "create-user"}} lollipop painter
-the user is given access to every database the service holds, and to every database made in it later.
+the user is given access to {{if .Databases}}every database the service holds, and to every database made in it later{{else}}all of the data in the service{{end}}.
 a password of your own may be given instead.
 it may only contain letters, digits, '.', '_', '~' and '-'.
 dokku {{.Command "create-user"}} lollipop painter SOME_PASSWORD
