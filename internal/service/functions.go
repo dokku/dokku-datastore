@@ -1064,7 +1064,7 @@ func ambassadorNetwork(mode string) string {
 // udpPorts are a datastore's container ports that speak udp, comma separated
 func udpPorts(properties ServiceStruct) string {
 	var ports []string
-	for i, port := range properties.Ports {
+	for i, port := range properties.PublishedPorts {
 		if i < len(properties.Protocols) && properties.Protocols[i] == definition.ProtocolUDP {
 			ports = append(ports, strconv.Itoa(port))
 		}
@@ -1232,7 +1232,7 @@ type ambassadorForwardOptionsInput struct {
 	// ContainerID is the service container the ambassador fronts
 	ContainerID string
 
-	// ContainerPorts are the ports the service listens on
+	// ContainerPorts are the container ports each host port is forwarded to
 	ContainerPorts []int
 
 	// ContainerProtocols are the protocol each container port speaks, in the
@@ -1443,7 +1443,7 @@ func ServicePortReconcileStatus(ctx context.Context, input ServicePortReconcileS
 		AmbassadorName:     ambassadorName,
 		CommandPrefix:      serviceProperties.CommandPrefix,
 		ContainerID:        state.ServiceID,
-		ContainerPorts:     serviceProperties.Ports,
+		ContainerPorts:     serviceProperties.PublishedPorts,
 		ContainerProtocols: serviceProperties.Protocols,
 		HostPorts:          hostPorts,
 		LogConfig:          logConfig,

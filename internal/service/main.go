@@ -50,6 +50,11 @@ type ServiceStruct struct {
 	// Ports is the ports for a service
 	Ports []int
 
+	// PublishedPorts are the container ports an exposed service is reached on,
+	// in the same order. Each is the one in Ports unless the definition exposes
+	// another
+	PublishedPorts []int
+
 	// Protocols are the protocol each of Ports speaks, tcp or udp, in the same
 	// order
 	Protocols []string

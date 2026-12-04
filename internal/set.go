@@ -325,7 +325,16 @@ var SettableProperties = []SettableProperty{
 	{
 		Name:        service.ExposeHostProperty,
 		Description: "the host the exposed dsn names",
-		validate:    service.ValidateExposeHost,
+		// a datastore that tells its clients where to come back to is told the
+		// host as it is exposed, where any other only has it reported
+		effectFor: func(d definition.Definition) PropertyEffect {
+			if _, ok := d.AdvertisedPort(); ok {
+				return EffectReexpose
+			}
+
+			return EffectImmediately
+		},
+		validate: service.ValidateExposeHost,
 	},
 	{
 		Name:        service.ExposeModeProperty,

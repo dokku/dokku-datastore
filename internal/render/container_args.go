@@ -21,6 +21,10 @@ type ContainerArgsInput struct {
 	// shell would split them
 	ConfigOptions []string
 
+	// ExposedAddress is the address the container tells clients off the host to
+	// reach it at, empty for one that tells them none
+	ExposedAddress string
+
 	// ContainerName is both the container name and its hostname
 	ContainerName string
 
@@ -137,6 +141,11 @@ func MountArg(mount definition.VolumeMount) string {
 // docker's own port bindings back into specs.
 const PublishedPortsLabel = "dokku.service.published-ports"
 
+// ExposedAddressLabel is the label a service container carries naming the
+// address it tells clients off the host to reach it at. Unset on one that tells
+// them none, which is every container of a datastore that has no need to.
+const ExposedAddressLabel = "dokku.service.exposed-address"
+
 // DefaultRestartPolicy is what a container is made with when its service names
 // no restart policy. A datastore an app depends on should come back on its own,
 // which is why this was the only value there was before there was a choice.
@@ -181,6 +190,10 @@ func DockerCreateArgs(input ContainerArgsInput) []string {
 
 	if len(input.Publish) > 0 {
 		args = append(args, "--label="+PublishedPortsLabel+"="+strings.Join(input.Publish, ","))
+	}
+
+	if input.ExposedAddress != "" {
+		args = append(args, "--label="+ExposedAddressLabel+"="+input.ExposedAddress)
 	}
 
 	args = append(args,

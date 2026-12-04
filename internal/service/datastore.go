@@ -299,7 +299,9 @@ func (s *Datastore) CreateServiceContainer(ctx context.Context, input CreateServ
 	scope.LogDriver = logConfig.Driver
 	scope.LogOptions = logConfig.Options
 	scope.RestartPolicy = ServiceRestartPolicy(input.Datastore, input.ServiceName)
-	scope.Publish = DirectPublishSpecs(input.Datastore, input.ServiceName, ExposedHostPorts(input.Datastore, input.ServiceName))
+	hostPorts := ExposedHostPorts(input.Datastore, input.ServiceName)
+	scope.Publish = DirectPublishSpecs(input.Datastore, input.ServiceName, hostPorts)
+	scope.ExposedAddress = ExposedAddress(input.Datastore, input.ServiceName, hostPorts)
 
 	// read strictly, like the mounts, and checked again rather than trusted
 	// from when they were given: a property edited by hand into one naming a
@@ -1566,9 +1568,11 @@ func (s *Datastore) Properties() ServiceStruct {
 	dokku := s.Definition.Dokku
 
 	ports := make([]int, 0, len(s.Definition.Service.Ports))
+	publishedPorts := make([]int, 0, len(s.Definition.Service.Ports))
 	protocols := make([]string, 0, len(s.Definition.Service.Ports))
 	for _, port := range s.Definition.Service.Ports {
 		ports = append(ports, port.Target)
+		publishedPorts = append(publishedPorts, port.PublishedTarget())
 		protocols = append(protocols, portProtocol(port))
 	}
 
@@ -1595,6 +1599,7 @@ func (s *Datastore) Properties() ServiceStruct {
 		ImagePullVariable: strings.ToUpper(dokku.Plugin) + "_DISABLE_PULL",
 		PluginVariable:    dokku.Variable,
 		Ports:             ports,
+		PublishedPorts:    publishedPorts,
 		Protocols:         protocols,
 		Scheme:            dokku.Scheme,
 		WaitPort:          waitPort,
@@ -1714,18 +1719,7 @@ func (s *Datastore) ExposedURL(serviceName string) string {
 			break
 		}
 
-		// the port file may carry the address a port is bound on, which is
-		// dropped here along with everything else about where it is bound
-		hostPort := hostPorts[i]
-		if strings.Contains(hostPort, ":") {
-			_, bare, err := net.SplitHostPort(hostPort)
-			if err != nil {
-				return ""
-			}
-			hostPort = bare
-		}
-
-		number, err := strconv.Atoi(hostPort)
+		number, err := bareHostPort(hostPorts[i])
 		if err != nil {
 			return ""
 		}
@@ -1742,6 +1736,21 @@ func (s *Datastore) ExposedURL(serviceName string) string {
 	}
 
 	return url
+}
+
+// bareHostPort is the port of a port file's entry, which may carry the address
+// the port is bound on. That is dropped along with everything else about where
+// it is bound.
+func bareHostPort(hostPort string) (int, error) {
+	if strings.Contains(hostPort, ":") {
+		_, bare, err := net.SplitHostPort(hostPort)
+		if err != nil {
+			return 0, err
+		}
+		hostPort = bare
+	}
+
+	return strconv.Atoi(hostPort)
 }
 
 // exposedHost is the host an exposed dsn names, bracketed when it is an IPv6

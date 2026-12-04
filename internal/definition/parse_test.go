@@ -349,6 +349,12 @@ func TestParseRejects(t *testing.T) {
 			expected: "neither tcp nor udp",
 		},
 		{
+			// an exposed service would be reached on the port linked apps use
+			name:     "an exposed target that is another port's target",
+			compose:  strings.Replace(validCompose, "        target: 1234", "        target: 1234\n        x-exposed-target: 1234", 1),
+			expected: "already listens on",
+		},
+		{
 			name:     "an empty reserved name",
 			compose:  validCompose + `  reserved_names: [thing, ""]` + "\n",
 			expected: "x-dokku.reserved_names has an empty entry",
