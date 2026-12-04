@@ -167,6 +167,10 @@ func Compose(input Input) ([]byte, error) {
 		service.Labels[PublishedPortsLabel] = strings.Join(arguments.Publish, ",")
 	}
 
+	if arguments.ExposedAddress != "" {
+		service.Labels[ExposedAddressLabel] = arguments.ExposedAddress
+	}
+
 	if arguments.Memory != "" {
 		service.Deploy = &composeDeploy{
 			Resources: composeResources{Limits: composeLimits{Memory: arguments.Memory + "m"}},

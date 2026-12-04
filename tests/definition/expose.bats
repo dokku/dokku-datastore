@@ -8,6 +8,13 @@
 
 load ../test_helper
 
+# kafka's container is made again by an expose and an unexpose, which ask first.
+# Nothing else is forced, so that a datastore that starts asking fails here
+FORCE=()
+if [[ "$DEFINITION" == "kafka" ]]; then
+  FORCE=(--force)
+fi
+
 setup_file() {
   datastore_setup_file
   create_service "$SERVICE"
@@ -191,7 +198,7 @@ expected_exposed_dsn() {
 }
 
 @test "($DEFINITION) expose publishes the service" {
-  run "$BIN" expose "$PLUGIN" "$SERVICE"
+  run "$BIN" expose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
   assert_success
   assert_ambassador "expose"
   assert_bound_on "expose" ""
@@ -609,7 +616,7 @@ expected_exposed_dsn() {
 }
 
 @test "($DEFINITION) unexpose takes the ambassador away" {
-  run "$BIN" unexpose "$PLUGIN" "$SERVICE"
+  run "$BIN" unexpose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
   assert_success
   assert_no_ambassador "unexpose"
 
@@ -642,12 +649,12 @@ expected_exposed_dsn() {
     local_ports+=("127.0.0.1:${mapping#*->}")
   done
 
-  run "$BIN" expose "$PLUGIN" "$SERVICE" "${local_ports[@]}"
+  run "$BIN" expose "$PLUGIN" "$SERVICE" "${local_ports[@]}" "${FORCE[@]}"
   assert_success
   assert_ambassador "expose on an address"
   assert_bound_on "expose on an address" "127.0.0.1"
 
-  run "$BIN" unexpose "$PLUGIN" "$SERVICE"
+  run "$BIN" unexpose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
   assert_success
   assert_no_ambassador "unexpose after an expose on an address"
 }
@@ -656,7 +663,7 @@ expected_exposed_dsn() {
   run "$BIN" set "$PLUGIN" "$SERVICE" port-bind-address 127.0.0.1
   assert_success
 
-  run "$BIN" expose "$PLUGIN" "$SERVICE"
+  run "$BIN" expose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
   assert_success
   assert_ambassador "a random expose on the port-bind-address"
   assert_bound_on "a random expose on the port-bind-address" "127.0.0.1"
@@ -664,7 +671,7 @@ expected_exposed_dsn() {
   # written without the address, so a later port-bind-address moves them
   [[ "$(cat "$PORT_FILE")" != *":"* ]] || fail "expected the port file to hold bare ports, got '$(cat "$PORT_FILE")'"
 
-  run "$BIN" unexpose "$PLUGIN" "$SERVICE"
+  run "$BIN" unexpose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
   assert_success
   run "$BIN" set "$PLUGIN" "$SERVICE" port-bind-address
   assert_success
@@ -679,7 +686,7 @@ expected_exposed_dsn() {
     hostname_ports+=("localhost:${mapping#*->}")
   done
 
-  run "$BIN" expose "$PLUGIN" "$SERVICE" "${hostname_ports[@]}"
+  run "$BIN" expose "$PLUGIN" "$SERVICE" "${hostname_ports[@]}" "${FORCE[@]}"
   assert_failure
   [[ ! -f "$PORT_FILE" ]] || fail "a refused expose left $PORT_FILE behind"
   assert_no_ambassador "refused expose"
@@ -709,7 +716,7 @@ primary_port_position() {
     exposed+=("${mapping#*->}")
   done
 
-  run "$BIN" expose "$PLUGIN" "$SERVICE" "${exposed[@]}"
+  run "$BIN" expose "$PLUGIN" "$SERVICE" "${exposed[@]}" "${FORCE[@]}"
   assert_success
   assert_ambassador "expose on fewer ports"
   [[ "$(wc -w <"$PORT_FILE" | tr -d ' ')" == "$primary" ]] || fail "expected $primary ports in the port file, got '$(cat "$PORT_FILE")'"
@@ -731,13 +738,13 @@ primary_port_position() {
   assert_success
 
   # exposing it again publishes every port
-  run "$BIN" unexpose "$PLUGIN" "$SERVICE"
+  run "$BIN" unexpose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
   assert_success
-  run "$BIN" expose "$PLUGIN" "$SERVICE"
+  run "$BIN" expose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
   assert_success
   assert_ambassador "expose again on every port"
   [[ "$(wc -w <"$PORT_FILE" | tr -d ' ')" == "${#mappings[@]}" ]] || fail "expected ${#mappings[@]} ports in the port file, got '$(cat "$PORT_FILE")'"
 
-  run "$BIN" unexpose "$PLUGIN" "$SERVICE"
+  run "$BIN" unexpose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
   assert_success
 }

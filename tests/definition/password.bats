@@ -110,6 +110,16 @@ logs_in() {
   opensearch:password)
     [[ "$(http_status_with --retry 60 --retry-delay 1 --retry-connrefused -u "$SERVICE:$password" http://127.0.0.1:9200/)" == 200 ]]
     ;;
+  # run in a container of its own, at the address a linked app uses, since the
+  # loopback interface of the service's takes no password
+  kafka:password)
+    docker container run --rm --add-host "dokku-kafka-$SERVICE:$(container_ip)" --env "KAFKA_HEAP_OPTS=-Xmx128m" \
+      --entrypoint bash "$IMAGE:$IMAGE_VERSION" -c '
+        printf "%s\n" security.protocol=SASL_PLAINTEXT sasl.mechanism=SCRAM-SHA-512 \
+          "sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username=\"$1\" password=\"$2\";" >/tmp/client
+        exec /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$3" --command-config /tmp/client --list
+      ' _ "$SERVICE" "$password" "dokku-kafka-$SERVICE:9092" >/dev/null
+    ;;
   meilisearch:password)
     [[ "$(http_status_with -H "Authorization: Bearer $password" http://127.0.0.1:7700/keys)" == 200 ]]
     ;;

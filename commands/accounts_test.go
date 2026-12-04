@@ -42,6 +42,7 @@ func TestAccountFlagsAreDocumentedWhereTheyAreTaken(t *testing.T) {
 		"memcached": {},
 		"valkey":    {database: true, user: true},
 
+		"kafka":      {user: true},
 		"opensearch": {user: true},
 	}
 

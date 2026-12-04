@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dokku/dokku-datastore/internal/hostenv"
 	"github.com/dokku/dokku-datastore/internal/service"
 )
 
@@ -15,6 +16,10 @@ type ConfirmRecreateInput struct {
 
 	// Logger says why the service has to be stopped and started
 	Logger Ui
+
+	// Reason is why, as service.PublishState gives it. Empty is to change the
+	// ports its container publishes
+	Reason string
 
 	// Force is whether the service is stopped and started without asking
 	Force bool
@@ -35,8 +40,13 @@ func ConfirmRecreate(input ConfirmRecreateInput) error {
 		return nil
 	}
 
+	reason := input.Reason
+	if reason == "" {
+		reason = "to change the ports its container publishes"
+	}
+
 	input.Logger.Warn(WarnInput{
-		Warning: fmt.Sprintf("Service %s has to be stopped and started to change the ports its container publishes", input.ServiceName),
+		Warning: fmt.Sprintf("Service %s has to be stopped and started %s", input.ServiceName, reason),
 	})
 
 	declined := fmt.Errorf("aborted, nothing was changed; rerun with --force to stop and start %s without being asked", input.ServiceName)
@@ -105,5 +115,19 @@ func RecreateServiceContainer(ctx context.Context, input RecreateServiceContaine
 		Datastore:   input.Datastore,
 		ServiceName: input.ServiceName,
 		Logger:      input.Logger,
+	})
+}
+
+// WarnWithoutExposedHost says that clients off the host cannot reach a service
+// about to be exposed, for a datastore that tells them where to come back to
+// and has no public host to tell them.
+func WarnWithoutExposedHost(datastore *service.Datastore, serviceName string, logger Ui) {
+	if !service.LacksExposedHost(datastore, serviceName) {
+		return
+	}
+
+	commandPrefix := datastore.Properties().CommandPrefix
+	logger.Warn(WarnInput{
+		Warning: fmt.Sprintf("Service %s has no public host to give to clients, so ones on other machines cannot connect: run `%s` then `%s`", serviceName, hostenv.DokkuCommand(commandPrefix, "set", serviceName, service.ExposeHostProperty, "<host>"), hostenv.DokkuCommand(commandPrefix, "reexpose", serviceName)),
 	})
 }

@@ -26,7 +26,7 @@ func DirectPublishSpecs(s *Datastore, serviceName string, hostPorts []string) []
 		Mode:        ServiceExposeMode(s, serviceName),
 		BindAddress: ServicePortBindAddress(s, serviceName),
 		HostPorts:   hostPorts,
-		Ports:       properties.Ports,
+		Ports:       properties.PublishedPorts,
 		Protocols:   properties.Protocols,
 	})
 }
@@ -45,7 +45,7 @@ type directPublishSpecsInput struct {
 	// that address alone
 	HostPorts []string
 
-	// Ports are the ports the service listens on
+	// Ports are the container ports each host port is published on
 	Ports []int
 
 	// Protocols are the protocol each of Ports speaks, in the same order
@@ -82,6 +82,61 @@ func directPublishSpecs(input directPublishSpecsInput) []string {
 	}
 
 	return specs
+}
+
+// ExposedAddress is the host:port a service's container tells clients off the
+// host to reach it at, empty unless its definition has a port with an
+// x-exposed-target and the service is exposed on it.
+//
+// The host is the one the exposed dsn names. A service with neither an
+// expose-host nor a global domain has none, and tells clients its own name on
+// the host's docker networks, which a client elsewhere can only reach by mapping
+// that name to the host itself.
+//
+// The host ports are handed in for the reason DirectPublishSpecs takes them.
+func ExposedAddress(s *Datastore, serviceName string, hostPorts []string) string {
+	advertised, ok := s.Definition.AdvertisedPort()
+	if !ok {
+		return ""
+	}
+
+	for i, port := range s.Definition.Service.Ports {
+		if port.Name != advertised.Name || i >= len(hostPorts) {
+			continue
+		}
+
+		number, err := bareHostPort(hostPorts[i])
+		if err != nil {
+			return ""
+		}
+
+		host := exposedHost(s, serviceName)
+		if host == "" {
+			host = DNSHostname(s, serviceName)
+		}
+
+		return fmt.Sprintf("%s:%d", host, number)
+	}
+
+	return ""
+}
+
+// LacksExposedHost reports whether a service has to tell clients off the host
+// where to reach it and has no public host to tell them.
+func LacksExposedHost(s *Datastore, serviceName string) bool {
+	_, ok := s.Definition.AdvertisedPort()
+	return ok && exposedHost(s, serviceName) == ""
+}
+
+// containerExposedAddress is the address a service container was made telling
+// clients off the host to reach it at, empty for one that tells them none.
+func containerExposedAddress(containerID string) string {
+	if containerID == "" {
+		return ""
+	}
+
+	value, _ := common.DockerInspect(containerID, fmt.Sprintf("{{ index .Config.Labels %q }}", render.ExposedAddressLabel))
+	return strings.TrimSpace(value)
 }
 
 // MinimumExposedPorts is the fewest host ports a service can be exposed on:
@@ -166,8 +221,27 @@ type PublishState struct {
 	Running bool
 
 	// Differs is whether the container has to be made again to publish what
-	// it should
+	// it should, or to tell clients off the host the right address
 	Differs bool
+
+	// Reason is why a container that differs has to be made again, to follow
+	// "has to be stopped and started"
+	Reason string
+}
+
+// ExposureDiffers reports whether a container has to be made again to be
+// exposed on a set of host ports, and why: to change the ports it publishes
+// itself, or the address it tells clients off the host to reach it at.
+func ExposureDiffers(s *Datastore, serviceName string, containerID string, hostPorts []string) (bool, string) {
+	if publishedPortsDiffer(ContainerPublishedPorts(containerID), DirectPublishSpecs(s, serviceName, hostPorts)) {
+		return true, "to change the ports its container publishes"
+	}
+
+	if _, ok := s.Definition.AdvertisedPort(); ok && containerExposedAddress(containerID) != ExposedAddress(s, serviceName, hostPorts) {
+		return true, "to change the address it gives to clients"
+	}
+
+	return false, ""
 }
 
 // ServicePublishState compares what a service's container publishes itself
@@ -186,9 +260,11 @@ func ServicePublishState(ctx context.Context, s *Datastore, serviceName string, 
 	}
 
 	status := backend.Status(ctx, containerID)
+	differs, reason := ExposureDiffers(s, serviceName, containerID, hostPorts)
 	return PublishState{
 		ContainerID: containerID,
 		Running:     status == "running" || status == "paused",
-		Differs:     publishedPortsDiffer(ContainerPublishedPorts(containerID), DirectPublishSpecs(s, serviceName, hostPorts)),
+		Differs:     differs,
+		Reason:      reason,
 	}
 }

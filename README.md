@@ -379,6 +379,36 @@ dokku opensearch:export lollipop > data.tar
 dokku opensearch:import lollipop < data.tar
 ```
 
+## Kafka
+
+Kafka is a single server that is its own controller, with no ZooKeeper beside it. A linked app is given a `kafka://` url with its credentials in `KAFKA_URL`, and logs in with the `SCRAM-SHA-512` mechanism over `SASL_PLAINTEXT`. The connection is not encrypted. Apps make their own topics, and a service holds users beside its own.
+
+```shell
+dokku kafka:create lollipop
+dokku kafka:link lollipop playground
+```
+
+Kafka tells each client which address to come back to, so an exposed service has to know the host its clients reach it on. That is the `expose-host` property, or the first global domain without one. A service with neither is exposed with a warning, and clients on other machines cannot connect to it until it has one. The address is only read as kafka starts, so the service is stopped and started when it is exposed, unexposed or exposed at another address. That is asked about first, unless `--force` is given.
+
+```shell
+dokku kafka:set lollipop expose-host kafka.example.com
+dokku kafka:expose lollipop
+dokku kafka:info lollipop --exposed-dsn
+```
+
+An export holds every topic with its settings and messages, and how far each consumer group has read. Users are left out, though a clone is given the users of its source. An import replaces every topic in the service, and is refused while a consumer group is connected, so stop the apps using the service first. It keeps a copy of the data while it runs, and puts that back if the import fails, so the host needs room for both.
+
+```shell
+dokku kafka:export lollipop > data.dump
+dokku kafka:import lollipop < data.dump
+```
+
+Config options are settings kafka is started with, named the way its image names them in the environment.
+
+```shell
+dokku kafka:create lollipop --config-options "KAFKA_LOG_RETENTION_HOURS=24"
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -518,7 +548,7 @@ dokku redis:set --allow-restart lollipop memory 512
 
 ## Datastore memory
 
-The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch and opensearch heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
+The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch, opensearch and kafka heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
 
 ```shell
 dokku-datastore create memcached lollipop --service-memory 256
@@ -526,7 +556,7 @@ dokku-datastore create memcached lollipop --service-memory 256
 # redis and valkey take the new maxmemory while they run, with no restart
 dokku redis:set lollipop service-memory 512
 
-# memcached, elasticsearch and opensearch read it when they start, so the container is built again
+# memcached, elasticsearch, opensearch and kafka read it when they start, so the container is built again
 dokku memcached:set --allow-restart lollipop service-memory 512
 ```
 
@@ -747,7 +777,7 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, couchdb and clickhouse take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch has no databases, so they refuse the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, couchdb and clickhouse take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch and kafka have no databases, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
@@ -830,6 +860,7 @@ How the data is deleted is up to each datastore:
 - couchdb deletes every database whose name does not start with `_`, and creates the service's database again.
 - elasticsearch deletes every data stream and index whose name does not start with `.`. Those are the ones elasticsearch keeps for itself. Templates, ingest pipelines and lifecycle policies are kept.
 - opensearch does the same, and also leaves the `top_queries-` and `security-auditlog-` indices the server writes.
+- kafka deletes every topic except the ones it keeps for itself. The users are kept.
 - meilisearch deletes every index, and typesense deletes every collection and alias. Both keep their api keys.
 - rabbitmq deletes every vhost, which takes their queues and messages with them, and creates the service's vhost again. The accounts are kept.
 - rethinkdb drops every table in every database but its own.
@@ -862,7 +893,7 @@ dokku mysql:set lollipop import-args -- "--max-allowed-packet=1G"
 dokku mysql:set lollipop export-args
 ```
 
-A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb, clickhouse and opensearch dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
+A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb, clickhouse, opensearch and kafka dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
 
 ## Clickhouse export and import
 
@@ -1122,7 +1153,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci and opensearch change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch and kafka change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 
@@ -1252,7 +1283,7 @@ dokku rabbitmq:expose lollipop
 
 A definition's `pre_create` hook fills what the service mounts before its container is made, such as the configuration clickhouse copies out of its image. It used to run when a service was created, and again only when something the service mounts was missing. A definition that started mounting a directory every service already has, or whose hook started copying something new, never had it run for the services that already existed.
 
-The hook that ran is now recorded in the service's `PRE_CREATE` file, and the hook is run again the next time the service's container is made whenever it or the service's image has changed since. Every hook leaves what is already there alone, so running one again only fills in what is missing. The exception is opensearch's, which replaces `jvm.options` with the one its image ships. Every service of a definition with a hook has it run once more after upgrading. For elasticsearch, that run changes the owner of everything in the service's data directory again, which takes longer on a large one.
+The hook that ran is now recorded in the service's `PRE_CREATE` file, and the hook is run again the next time the service's container is made whenever it or the service's image has changed since. Every hook leaves what is already there alone, so running one again only fills in what is missing. The exceptions are opensearch's, which replaces `jvm.options` with the one its image ships, and kafka's, which replaces the copy of kafka's client that its exports and imports use. Every service of a definition with a hook has it run once more after upgrading. For elasticsearch, that run changes the owner of everything in the service's data directory again, which takes longer on a large one.
 
 Graphite's config directory is the first to need this. It is now mounted at `/opt/graphite/conf`, where carbon reads its configuration, and filled with the files the image ships there, so a `storage-schemas.conf` written there takes effect. A graphite service made before keeps any file already in its config directory and has the rest copied in once its container is made again.
 
@@ -1303,7 +1334,7 @@ The host is picked in this order:
 1. The service's `expose-host` property, a hostname or an IP address written without brackets.
 2. The first global domain, as set with `dokku domains:set-global`.
 
-When neither gives a host, or the service is not exposed, `exposed-dsn` is empty. The `port-bind-address`, and an address given with a port such as `127.0.0.1:6380`, are never used as the host. They are where the ports are bound, which for every interface names nothing and for a private or loopback address is not where a client elsewhere connects. `expose-host` only changes what is reported, not where the ports are bound.
+When neither gives a host, or the service is not exposed, `exposed-dsn` is empty. The `port-bind-address`, and an address given with a port such as `127.0.0.1:6380`, are never used as the host. They are where the ports are bound, which for every interface names nothing and for a private or loopback address is not where a client elsewhere connects. `expose-host` only changes what is reported, not where the ports are bound. Kafka also gives the host to its clients, so an exposed kafka service has to be reexposed for a new one to take effect.
 
 ```shell
 dokku postgres:expose lollipop
@@ -1515,13 +1546,13 @@ dokku postgres:info lollipop --users
 
 `create-user` generates a password the way `create` does when none is given, and one of your own may follow the user name. `set-user-password` gives a user a new one, generated the same way when none is given, and rewrites the url of every app linked as that user, restarting it unless `--no-restart` is given. The apps linked as any other user hold nothing the change touches and are left alone, and the same is true of the password of the user the service was created with, which is still changed with `set lollipop password`. `destroy-database` and `destroy-user` remove what was made, asking first unless `--force` is given, and refuse while an app is linked to it. The database and user a service was created with are only removed with the service. A name may only contain lowercase letters, digits and `_`, start with a letter or `_`, and be at most 32 characters long, and the names a datastore keeps for itself are refused.
 
-Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
+Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
 
 | datastore                                   | databases                                  | users |
 | ------------------------------------------- | ------------------------------------------ | ----- |
 | clickhouse, couchdb, mariadb, mongo, mysql  | made with `create-database`                | yes   |
 | omnisci, postgres and every postgres flavor | made with `create-database`                | yes   |
-| opensearch                                  | none                                       | yes   |
+| kafka, opensearch                           | none                                       | yes   |
 | rabbitmq                                    | vhosts, made with `create-database`        | yes   |
 | redis, valkey                               | their sixteen, numbered from 0             | yes   |
 | rethinkdb, solr                             | made with `create-database`, cores on solr | no    |

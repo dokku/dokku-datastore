@@ -2750,6 +2750,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"elasticsearch-8":           {"config", "data"},
 		"elasticsearch-9":           {"config", "data"},
 		"graphite":                  {"data/grafana", "data/whisper", "data/graphite-web/graphite.db", "config"},
+		"kafka":                     {"data", "config", "secrets", "tools"},
 		"mariadb":                   {"config", "data"},
 		"meilisearch":               {"data"},
 		"memcached":                 {},
@@ -3206,8 +3207,8 @@ func TestServiceMemoryIsDeclaredWhereItIsRead(t *testing.T) {
 
 // Memcached's cache is held to the 64 megabytes the bash plugin gave it, now as
 // a value a new service records rather than one its container limit stood in
-// for. Redis, valkey, elasticsearch and opensearch keep their own behaviour until
-// they are given one, and only redis and valkey are told a new value while they
+// for. Redis, valkey, elasticsearch, opensearch and kafka keep their own behaviour
+// until they are given one, and only redis and valkey are told a new value while they
 // run.
 func TestServiceMemoryDefaults(t *testing.T) {
 	loaded, err := Load(LoadInput{})
@@ -3228,6 +3229,7 @@ func TestServiceMemoryDefaults(t *testing.T) {
 		{name: "elasticsearch-9", defaultMB: 0, changeable: false},
 		{name: "opensearch-2", defaultMB: 0, changeable: false},
 		{name: "opensearch-3", defaultMB: 0, changeable: false},
+		{name: "kafka", defaultMB: 0, changeable: false},
 	}
 
 	for _, test := range tests {
@@ -3256,7 +3258,7 @@ func TestServiceMemoryDefaults(t *testing.T) {
 // decision, so it is pinned here rather than left to whichever definitions
 // happen to declare it. Redis and valkey have a fixed set of databases rather
 // than ones they make, solr and rethinkdb have databases but no users to give them
-// to, and opensearch has users but no databases.
+// to, and opensearch and kafka have users but no databases.
 func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3270,6 +3272,7 @@ func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 	}{
 		"clickhouse": {makes: true, users: true},
 		"couchdb":    {makes: true, users: true},
+		"kafka":      {users: true},
 		"mariadb":    {makes: true, users: true},
 		"mongo":      {makes: true, users: true},
 		"mysql":      {makes: true, users: true},

@@ -76,6 +76,12 @@ type Scope struct {
 	// exposed, or that is exposed through an ambassador.
 	Publish []string
 
+	// ExposedAddress is the host:port clients off the host reach an exposed
+	// service at, for a datastore that has to tell them. Only the service's own
+	// container is given it, and only when the definition has a port with an
+	// x-exposed-target. Empty for a service that is not exposed.
+	ExposedAddress string
+
 	// RestartPolicy is the docker restart policy a container is made with, as
 	// the service set it. Empty means the default, which the renderer applies.
 	RestartPolicy string

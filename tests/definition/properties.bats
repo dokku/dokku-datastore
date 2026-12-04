@@ -634,6 +634,11 @@ skip_unless_log_is_capped() {
     assert_success
     assert_line "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
     ;;
+  kafka)
+    run container_inspect "$(service_container)" '{{ range .Config.Env }}{{ println . }}{{ end }}'
+    assert_success
+    assert_line "KAFKA_HEAP_OPTS=-Xms512m -Xmx512m"
+    ;;
   *)
     fail "nothing says where $PLUGIN's service memory reaches its container"
     ;;

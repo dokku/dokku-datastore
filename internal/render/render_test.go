@@ -318,6 +318,70 @@ func TestHeapFollowsTheMemoryLimit(t *testing.T) {
 	}
 }
 
+// Kafka's heap is the service memory when there is one, half the memory limit
+// when there is that, and 512m otherwise. It is always told one, since its own
+// default is a gigabyte whatever the limit. It tells clients of an exposed service
+// the address it is exposed on, and has none to tell them otherwise.
+func TestKafkaEnvironment(t *testing.T) {
+	loaded, err := registry.Load(registry.LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	kafka, ok := loaded.Definition("kafka")
+	if !ok {
+		t.Fatal("expected a kafka definition")
+	}
+
+	linked := "LINKED://dokku-kafka-lollipop:9092,LOCAL://127.0.0.1:9095"
+	tests := []struct {
+		name           string
+		memory         string
+		serviceMemory  string
+		exposedAddress string
+		heap           string
+		listeners      string
+	}{
+		{name: "nothing set", heap: "-Xms512m -Xmx512m", listeners: linked},
+		{name: "a limit", memory: "2048", heap: "-XX:InitialRAMPercentage=50 -XX:MaxRAMPercentage=50", listeners: linked},
+		{name: "a service memory and a limit", memory: "2048", serviceMemory: "768", heap: "-Xms768m -Xmx768m", listeners: linked},
+		{name: "exposed", exposedAddress: "kafka.example.com:1234", heap: "-Xms512m -Xmx512m", listeners: linked + ",EXPOSED://kafka.example.com:1234"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			args, err := ContainerArgs(Input{
+				Definition: kafka,
+				Scope: definition.Scope{
+					ServiceName:    "lollipop",
+					ContainerName:  "dokku.kafka.lollipop",
+					Host:           "dokku-kafka-lollipop",
+					Image:          kafka.DefaultImage,
+					ImageVersion:   kafka.DefaultImageVersion,
+					HostRoot:       "/var/lib/dokku/services/kafka/lollipop",
+					ServiceRoot:    "/var/lib/dokku/services/kafka/lollipop",
+					Memory:         test.memory,
+					ServiceMemory:  test.serviceMemory,
+					ExposedAddress: test.exposedAddress,
+					Port:           map[string]int{"native": 9092},
+					Secret:         map[string]string{"password": "secret"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("unable to render: %s", err)
+			}
+
+			if actual := args.Env["KAFKA_HEAP_OPTS"]; actual != test.heap {
+				t.Errorf("expected the heap %q, got %q", test.heap, actual)
+			}
+
+			if actual := args.Env["KAFKA_ADVERTISED_LISTENERS"]; actual != test.listeners {
+				t.Errorf("expected the listeners %q, got %q", test.listeners, actual)
+			}
+		})
+	}
+}
+
 // A moved volume is mounted at its new path and every path the definition
 // names for it follows, so redis reads its own config and writes its dump
 // where the data is mounted rather than into the container.
