@@ -12,7 +12,7 @@ mysql | mariadb | postgres | clickhouse | omnisci)
   STATEMENT="SELECT 'streamed';"
   EXPECTED="streamed"
   ;;
-redis)
+redis | valkey)
   STATEMENT="ECHO streamed"
   EXPECTED="streamed"
   ;;

@@ -96,6 +96,9 @@ logs_in() {
   redis:password)
     [[ "$(docker container exec --env "REDISCLI_AUTH=$password" "$container" redis-cli --no-auth-warning ping)" == PONG ]]
     ;;
+  valkey:password)
+    [[ "$(docker container exec --env "REDISCLI_AUTH=$password" "$container" valkey-cli --no-auth-warning ping)" == PONG ]]
+    ;;
   rabbitmq:password)
     docker container exec "$container" rabbitmqctl -q authenticate_user "$SERVICE" "$password" >/dev/null
     ;;
