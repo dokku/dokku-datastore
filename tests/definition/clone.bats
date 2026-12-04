@@ -18,9 +18,10 @@ setup_file() {
   # every setting given a value the defaults would not, so that finding it on
   # the clone means it was copied rather than defaulted. Log settings are left
   # out: a max-size is refused by a daemon that logs any way but json-file or
-  # local, and the unit tests already cover copying them
+  # local, and the unit tests already cover copying them. The memory is generous,
+  # since elasticsearch is killed as it starts in much less
   "$BIN" create --backend "$BACKEND" "$PLUGIN" "$SERVICE" --image "$IMAGE" --image-version "$IMAGE_VERSION" \
-    --memory 512 --shm-size 128m --restart unless-stopped --custom-env FOO=bar --wait-timeout 120 \
+    --memory 2048 --shm-size 128m --restart unless-stopped --custom-env FOO=bar --wait-timeout 120 \
     --volume "$(mount_source clone):$MOUNT_TARGET:ro" --label com.example.team=data,ops
   "$BIN" set "$PLUGIN" "$SERVICE" backup-keyserver keys.example.com
   "$BIN" set "$PLUGIN" "$SERVICE" backup-mailto ops@example.com
@@ -204,7 +205,7 @@ clone_or_skip() {
   # and what no flag was given for is still the source's
   run --separate-stderr "$BIN" info "$PLUGIN" "$OVERRIDE" --memory
   assert_success
-  assert_output "512"
+  assert_output "2048"
 
   run --separate-stderr "$BIN" info "$PLUGIN" "$OVERRIDE" --backup-keyserver
   assert_success
