@@ -219,6 +219,11 @@ updates:
     schedule:
       interval: "daily"
 
+  - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/valkey"
+    schedule:
+      interval: "daily"
+
   - package-ecosystem: "gomod"
     directory: "/"
     schedule:

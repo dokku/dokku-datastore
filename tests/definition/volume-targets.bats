@@ -203,7 +203,7 @@ volume_key_or_skip() {
 # datastore keeps it
 follows_a_move() {
   case "$DEFINITION" in
-  redis | typesense) return 0 ;;
+  redis | typesense | valkey) return 0 ;;
   esac
   return 1
 }
@@ -255,17 +255,17 @@ follows_a_move() {
 }
 
 # the case the issue asked about: an image that keeps its data somewhere else.
-# Redis is told where its data is mounted, so it writes its dump there and the
-# dump verbs read and write the same file
-@test "($DEFINITION) redis keeps its data in a moved data volume" {
-  [[ "$DEFINITION" == "redis" ]] || skip "only redis is told where its data volume is"
+# Redis and valkey are told where their data is mounted, so they write their dump
+# there and the dump verbs read and write the same file
+@test "($DEFINITION) redis and valkey keep their data in a moved data volume" {
+  [[ "$DEFINITION" == "redis" || "$DEFINITION" == "valkey" ]] || skip "only redis and valkey are told where their data volume is"
 
   local dump="$BATS_TEST_TMPDIR/dump"
   run "$BIN" create --backend "$BACKEND" "$PLUGIN" "$REDIS" --image "$IMAGE" --image-version "$IMAGE_VERSION" --volume-target data=/redis-data
   assert_success
 
   # started in the data volume, which is where the image's entrypoint hands
-  # ownership to the redis user and where redis writes its dump
+  # ownership to the datastore user and where its dump is written
   run container_inspect "$(service_container "$REDIS")" '{{ .Config.WorkingDir }}'
   assert_success
   assert_output "/redis-data"

@@ -87,6 +87,47 @@ func TestRedisDefinition(t *testing.T) {
 	}
 }
 
+// Valkey is a datastore of its own rather than a flavor of redis, so a linked app
+// is told so in both the url and the variable holding it.
+func TestValkeyDefinition(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load: %s", err)
+	}
+
+	valkey, ok := loaded.Definition("valkey")
+	if !ok {
+		t.Fatal("expected an embedded valkey definition")
+	}
+
+	tests := []struct {
+		name     string
+		actual   string
+		expected string
+	}{
+		{name: "plugin", actual: valkey.Dokku.Plugin, expected: "valkey"},
+		{name: "title", actual: valkey.Dokku.Title, expected: "Valkey"},
+		{name: "scheme", actual: valkey.Dokku.Scheme, expected: "valkey"},
+		{name: "alias", actual: valkey.Dokku.Alias, expected: "VALKEY"},
+		{name: "alt alias", actual: valkey.Dokku.AltAlias, expected: "DOKKU_VALKEY"},
+		{name: "variable", actual: valkey.Dokku.Variable, expected: "VALKEY"},
+		{name: "image", actual: valkey.DefaultImage, expected: "valkey/valkey"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.actual != test.expected {
+				t.Errorf("expected %q, got %q", test.expected, test.actual)
+			}
+		})
+	}
+
+	port, ok := valkey.PortFor("native")
+	if !ok || port.Target != 6379 {
+		t.Errorf("expected a native port on 6379, got %+v", port)
+	}
+}
+
 func TestLookupAndPlugins(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -939,6 +980,7 @@ func TestTheDefaultIsTheNewestPlainDefinition(t *testing.T) {
 		"postgres":      "postgres-19",
 		"redis":         "redis",
 		"solr":          "solr-8",
+		"valkey":        "valkey",
 	}
 
 	for _, plugin := range loaded.Plugins() {
@@ -2369,7 +2411,7 @@ func TestOverridesMustAgreeOnThePlugin(t *testing.T) {
 // and for a variant the name is not the plugin's name anyway.
 func TestAnOverrideDirectoryNeedNotMatchThePlugin(t *testing.T) {
 	pluginDir := t.TempDir()
-	writeOverride(t, pluginDir, "valkey", "redis", "valkey/valkey:9.0.0")
+	writeOverride(t, pluginDir, "keydb", "redis", "eqalpha/keydb:6.3.4")
 
 	loaded, err := Load(LoadInput{PluginDir: pluginDir})
 	if err != nil {
@@ -2381,8 +2423,8 @@ func TestAnOverrideDirectoryNeedNotMatchThePlugin(t *testing.T) {
 		t.Fatalf("unable to resolve redis: %s", err)
 	}
 
-	if found.Name != "valkey" {
-		t.Errorf("expected the shipped valkey definition, got %s", found.Name)
+	if found.Name != "keydb" {
+		t.Errorf("expected the shipped keydb definition, got %s", found.Name)
 	}
 }
 
@@ -2702,6 +2744,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"solr-7":                    {"data"},
 		"solr-8":                    {"data"},
 		"typesense":                 {"config", "data"},
+		"valkey":                    {"config", "data"},
 	}
 
 	for _, name := range loaded.Names() {
@@ -3128,8 +3171,8 @@ func TestServiceMemoryIsDeclaredWhereItIsRead(t *testing.T) {
 
 // Memcached's cache is held to the 64 megabytes the bash plugin gave it, now as
 // a value a new service records rather than one its container limit stood in
-// for. Redis and elasticsearch keep their own behaviour until they are given
-// one, and only redis is told a new value while it runs.
+// for. Redis, valkey and elasticsearch keep their own behaviour until they are
+// given one, and only redis and valkey are told a new value while they run.
 func TestServiceMemoryDefaults(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3143,6 +3186,7 @@ func TestServiceMemoryDefaults(t *testing.T) {
 	}{
 		{name: "memcached", defaultMB: 64, changeable: false},
 		{name: "redis", defaultMB: 0, changeable: true},
+		{name: "valkey", defaultMB: 0, changeable: true},
 		{name: "elasticsearch-7", defaultMB: 0, changeable: false},
 		{name: "elasticsearch-8", defaultMB: 0, changeable: false},
 		{name: "elasticsearch-9", defaultMB: 0, changeable: false},
@@ -3172,8 +3216,8 @@ func TestServiceMemoryDefaults(t *testing.T) {
 
 // Which datastores a service can hold more than one database and user of is a
 // decision, so it is pinned here rather than left to whichever definitions
-// happen to declare it. Redis has a fixed set of databases rather than ones it
-// makes, and solr and rethinkdb have databases but no users to give them to.
+// happen to declare it. Redis and valkey have a fixed set of databases rather
+// than ones they make, and solr and rethinkdb have databases but no users to give them to.
 func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3196,6 +3240,7 @@ func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 		"redis":      {fixed: 16, users: true},
 		"rethinkdb":  {makes: true},
 		"solr":       {makes: true},
+		"valkey":     {fixed: 16, users: true},
 	}
 
 	for _, name := range loaded.Names() {

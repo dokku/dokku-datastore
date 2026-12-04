@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# dokku-valkey-import replaces the dump the server reads at boot with what
+# arrives on stdin.
+#
+# It runs with the server down, because valkey reads its dump at boot and writes
+# it again on shutdown, so replacing the file underneath a running server would
+# be undone twice over.
+#
+# A dump the server cannot load would stop it from starting, with the data it
+# had already gone. Dumps made by redis 7.4 and newer are like that unless the
+# config says otherwise, so the dump is loaded by a throwaway server first, and
+# only replaces the one in the data volume once that has worked.
+set -eo pipefail
+
+DUMP_FILE="${DUMP_FILE:-/data/dump.rdb}"
+DUMP_OWNER="${DUMP_OWNER:-valkey}"
+CONFIG_FILE="${CONFIG_FILE:-/usr/local/etc/valkey/valkey.conf}"
+
+STAGING=""
+SCRATCH=""
+SERVER_PID=""
+
+cleanup() {
+  if [[ -n "$SERVER_PID" ]]; then
+    kill -9 "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+
+  rm -rf "$STAGING" "$SCRATCH"
+}
+
+# loads succeeds once a server on the service's own config has loaded the staged
+# dump. It is reached over a socket alone, and is told to write nothing. The
+# reply is checked rather than waited on for a PONG, since a server answers
+# everything with LOADING until it has read its dump.
+loads() {
+  declare reply
+
+  valkey-server "$CONFIG_FILE" \
+    --port 0 \
+    --tls-port 0 \
+    --unixsocket "$SCRATCH/valkey.sock" \
+    --dir "$STAGING" \
+    --dbfilename dump.rdb \
+    --save "" \
+    --appendonly no \
+    --cluster-enabled no \
+    --replicaof no one \
+    --requirepass "" \
+    --daemonize no \
+    --loglevel warning \
+    --logfile "" &>"$SCRATCH/log" &
+  SERVER_PID="$!"
+
+  while kill -0 "$SERVER_PID" 2>/dev/null; do
+    reply="$(valkey-cli -s "$SCRATCH/valkey.sock" PING 2>/dev/null || true)"
+    if [[ -n "$reply" ]] && [[ "$reply" != *LOADING* ]]; then
+      return 0
+    fi
+
+    sleep 0.2
+  done
+
+  return 1
+}
+
+main() {
+  trap cleanup EXIT
+
+  # beside the dump it replaces, so that moving it there is a rename
+  STAGING="$(mktemp -d "$(dirname "$DUMP_FILE")/import.XXXXXX")"
+  SCRATCH="$(mktemp -d)"
+  cat >"$STAGING/dump.rdb"
+
+  if ! loads; then
+    cat "$SCRATCH/log" >&2
+    echo "the server cannot load this dump, so the service's data was left as it was" >&2
+    exit 1
+  fi
+
+  # the dump belongs to the datastore user inside the container, so it is
+  # written and owned from here rather than from the host, where dokku has no
+  # way to name that user
+  chown "$DUMP_OWNER:" "$STAGING/dump.rdb"
+  mv -f "$STAGING/dump.rdb" "$DUMP_FILE"
+}
+
+main "$@"

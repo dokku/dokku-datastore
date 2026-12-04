@@ -1,0 +1,322 @@
+---
+services:
+  valkey:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # the config path follows the config volume, so a service that moved it
+    # still starts on its own file
+    command:
+      - valkey-server
+      - "{{ .Target.config }}/valkey.conf"
+      - --bind
+      - 0.0.0.0
+      # the users made in the service, beside the default one. In the data
+      # volume, which valkey owns, since saving them writes the file again
+      - --aclfile
+      - "{{ .Target.data }}/users.acl"
+      # after the config file, so the service memory wins over a maxmemory
+      # line in it. Both elements render to nothing without one, and are left
+      # out, so valkey keeps whatever its config says
+      - "{{ if .ServiceMemory }}--maxmemory{{ end }}"
+      - "{{ if .ServiceMemory }}{{ .ServiceMemory }}mb{{ end }}"
+
+    # valkey writes its dump to its working directory, and the image's
+    # entrypoint hands everything in its working directory to the valkey user
+    # before starting it, the seeded acl file included. Starting in the data
+    # volume, wherever it is mounted, is what has valkey write its dump there
+    # and be allowed to
+    working_dir: "{{ .Target.data }}"
+
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/config"
+        target: /usr/local/etc/valkey
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /data
+
+    configs:
+      - source: valkey_conf
+        target: /usr/local/etc/valkey/valkey.conf
+      - source: users_acl
+        target: /data/users.acl
+        mode: "0640"
+
+    ports:
+      - name: native
+        target: 6379
+        primary: true
+
+configs:
+  # seeded once into the config directory and never rewritten, so an operator
+  # editing valkey.conf keeps the edit. A password change writes the
+  # requirepass line over and leaves the rest.
+  valkey_conf:
+    content: |
+      requirepass {{ .Secret.password }}
+
+  # valkey reads its users from here once it is told to, the default one
+  # included, which would otherwise be left with no password at all. It is
+  # seeded with the default user alone and written by valkey from then on.
+  users_acl:
+    content: |
+      user default on >{{ .Secret.password }} ~* &* +@all
+
+x-dokku:
+  plugin: valkey
+  title: Valkey
+  scheme: valkey
+  alias: VALKEY
+  # the default user and database are left out, so a url only names them when
+  # an app is linked on others
+  dsn: "{{ .Scheme }}://{{ if ne .Username .DefaultUsername }}{{ .Username }}{{ end }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}{{ if ne .Database .DefaultDatabase }}/{{ .Database }}{{ end }}"
+
+  # the valkey image ships no probe whose exit status can be trusted without the
+  # password, so readiness stays on the dokku/wait sidecar that every datastore
+  # uses today rather than on a compose healthcheck
+  wait: native
+
+  # valkey always holds sixteen databases, numbered from zero, so a link only
+  # says which it wants and there is none to make. The bound is the valkey
+  # default rather than the databases line of the service's own config, which
+  # an operator raising it would have to keep in step with
+  databases:
+    fixed: 16
+    default: "0"
+
+  # a user is an acl user with every permission the default user has, kept in
+  # the acl file in the data volume so that it outlives a restart. Each change
+  # is saved to the file as it is made. The password is read from stdin rather
+  # than passed as an argument, so it stays out of the container's process
+  # table. It is named to valkey-cli as REDISCLI_AUTH here and below, since 8.1
+  # and older do not read VALKEYCLI_AUTH.
+  users:
+    default: default
+    secret: password
+    create:
+      exec:
+        - sh
+        - -c
+        - |
+          set -e
+          reply="$(printf '>%s' "$NEW_PASSWORD" | valkey-cli --no-auth-warning -x ACL SETUSER "$1" on "~*" "&*" "+@all")"
+          if [ "$reply" != OK ]; then
+            echo "$reply" >&2
+            exit 1
+          fi
+          reply="$(valkey-cli --no-auth-warning ACL SAVE)"
+          if [ "$reply" != OK ]; then
+            echo "unable to save the users: $reply" >&2
+            exit 1
+          fi
+        - dokku-valkey-create-user
+        - "{{ .Args.user }}"
+      env:
+        REDISCLI_AUTH: "{{ .Secret.password }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+    destroy:
+      exec:
+        - sh
+        - -c
+        - |
+          set -e
+          reply="$(valkey-cli --no-auth-warning ACL DELUSER "$1")"
+          if [ "$reply" != 1 ]; then
+            echo "$reply" >&2
+            exit 1
+          fi
+          reply="$(valkey-cli --no-auth-warning ACL SAVE)"
+          if [ "$reply" != OK ]; then
+            echo "unable to save the users: $reply" >&2
+            exit 1
+          fi
+        - dokku-valkey-destroy-user
+        - "{{ .Args.user }}"
+      env:
+        REDISCLI_AUTH: "{{ .Secret.password }}"
+    change:
+      exec:
+        - sh
+        - -c
+        - |
+          set -e
+          reply="$(printf '>%s' "$NEW_PASSWORD" | valkey-cli --no-auth-warning -x ACL SETUSER "$1" resetpass)"
+          if [ "$reply" != OK ]; then
+            echo "$reply" >&2
+            exit 1
+          fi
+          reply="$(valkey-cli --no-auth-warning ACL SAVE)"
+          if [ "$reply" != OK ]; then
+            echo "unable to save the users: $reply" >&2
+            exit 1
+          fi
+        - dokku-valkey-change-user-password
+        - "{{ .Args.user }}"
+      env:
+        REDISCLI_AUTH: "{{ .Secret.password }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 64
+      env: SERVICE_PASSWORD
+
+      # the password is in the seeded config file, which is never written
+      # again, so valkey is told the new one while it runs and the line in the
+      # file is written over to match, keeping the rest of the file, its owner
+      # and its mode. The new password is read from stdin rather than passed
+      # as an argument, so it stays out of the container's process table.
+      change:
+        user: "0"
+        exec:
+          - sh
+          - -c
+          - |
+            set -e
+            config="$1"
+            reply="$(printf '%s' "$NEW_PASSWORD" | valkey-cli --no-auth-warning -x CONFIG SET requirepass)"
+            if [ "$reply" != OK ]; then
+              echo "$reply" >&2
+              exit 1
+            fi
+            updated="$(while IFS= read -r line || [ -n "$line" ]; do
+              case "$line" in
+                requirepass\ *|requirepass) printf 'requirepass %s\n' "$NEW_PASSWORD" ;;
+                *) printf '%s\n' "$line" ;;
+              esac
+            done < "$config")"
+            case "$updated" in
+              *"requirepass $NEW_PASSWORD"*) ;;
+              *) updated="$(printf '%s\nrequirepass %s' "$updated" "$NEW_PASSWORD")" ;;
+            esac
+            printf '%s\n' "$updated" > "$config"
+            # the acl file holds the default user too, and would bring the
+            # old password back the next time valkey starts
+            reply="$(REDISCLI_AUTH="$NEW_PASSWORD" valkey-cli --no-auth-warning ACL SAVE)"
+            if [ "$reply" != OK ]; then
+              echo "unable to save the new password to the acl file: $reply" >&2
+              exit 1
+            fi
+          - dokku-valkey-change-password
+          - "{{ .Target.config }}/valkey.conf"
+        env:
+          REDISCLI_AUTH: "{{ .Secret.password }}"
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+  # valkey takes a new maxmemory while it runs, so a change is told to it rather
+  # than waiting for the container to be made again. Cleared, it goes back to
+  # the maxmemory line in the config file, or to no limit without one, which
+  # is what a restart would start it with. The value is read from the
+  # environment, since an argument that renders to nothing is dropped and
+  # would move the config path into its place
+  service_memory:
+    change:
+      exec:
+        - sh
+        - -c
+        - |
+          config="$1"
+          value="$SERVICE_MEMORY"
+          if [ -n "$value" ]; then
+            value="${value}mb"
+          else
+            value=0
+            if [ -f "$config" ]; then
+              while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in
+                  maxmemory\ *) value="${line#maxmemory }" ;;
+                esac
+              done < "$config"
+            fi
+          fi
+          reply="$(valkey-cli --no-auth-warning CONFIG SET maxmemory "$value")" || exit $?
+          if [ "$reply" != OK ]; then
+            echo "unable to set maxmemory: $reply" >&2
+            exit 1
+          fi
+        - dokku-valkey-service-memory
+        - "{{ .Target.config }}/valkey.conf"
+      env:
+        REDISCLI_AUTH: "{{ .Secret.password }}"
+        SERVICE_MEMORY: "{{ .ServiceMemory }}"
+
+  commands:
+    # as the user and on the database asked for, each left out when it is the
+    # default
+    connect:
+      exec:
+        - valkey-cli
+        - --no-auth-warning
+        - "{{ if ne .Username .DefaultUsername }}--user{{ end }}"
+        - "{{ if ne .Username .DefaultUsername }}{{ .Username }}{{ end }}"
+        - "{{ if ne .Database .DefaultDatabase }}-n{{ end }}"
+        - "{{ if ne .Database .DefaultDatabase }}{{ .Database }}{{ end }}"
+      env:
+        REDISCLI_AUTH: "{{ .Password }}"
+        LANG: C.UTF-8
+        LC_ALL: C.UTF-8
+
+    # both dump verbs are vendored scripts, mounted into the container from the
+    # service directory rather than baked into an image. Mounting keeps this
+    # definition on the pull path, and the dump still streams rather than being
+    # buffered through the tool as a string.
+    export:
+      # runs beside the service rather than inside it, sharing its network
+      # namespace. The script is mounted into the sidecar, so a service whose
+      # container was created before a release changed the script is still
+      # exported with the new one.
+      mode: sidecar
+      exec: ["dokku-valkey-export"]
+      env:
+        REDISCLI_AUTH: "{{ .Secret.password }}"
+        DUMP_FILE: "{{ .Target.data }}/dump.rdb"
+
+    import:
+      # valkey reads its dump at boot and writes it again on shutdown, so the
+      # server has to be down while the dump in the data volume is replaced
+      mode: offline
+      stdin: true
+      exec: ["dokku-valkey-import"]
+      env:
+        CONFIG_FILE: "{{ .Target.config }}/valkey.conf"
+        DUMP_FILE: "{{ .Target.data }}/dump.rdb"
+
+    # every key in every database, written through to the dump and the append
+    # only file as any other write is, so a restart does not bring them back.
+    # valkey-cli exits zero when the server refuses a command, which a FLUSHALL
+    # renamed or denied by the operator's config would be, so the reply is
+    # checked rather than the exit
+    reset:
+      exec:
+        - sh
+        - -c
+        - |
+          reply="$(valkey-cli --no-auth-warning FLUSHALL)" || exit $?
+          if [ "$reply" != OK ]; then
+            echo "unable to flush the service: $reply" >&2
+            exit 1
+          fi
+        - dokku-valkey-reset
+      env:
+        REDISCLI_AUTH: "{{ .Secret.password }}"
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Linking an app that uses a redis client
+      body: |
+        a linked app is given a 'valkey://' url, which many redis clients do not accept.
+        to give an app a 'redis://' url instead, set its scheme before linking it:
+        dokku config:set playground {{.PluginVariable}}_DATABASE_SCHEME=redis
+        dokku {{.Command "link"}} lollipop playground
+
+    - title: Importing data from redis
+      body: |
+        the dump of a redis service can be imported into a {{.Title}} service.
+        a dump is loaded by a throwaway server before it replaces anything, so one the service cannot load is refused and the service keeps the data it had.
+        {{.Title}} refuses dumps made by redis 7.4 and newer unless it is told to try them, by adding this line to '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/config/valkey.conf':
+            rdb-version-check relaxed
+        the line is only read from that file, and not from the config options.
+        dokku {{.Command "import"}} lollipop < data.dump
+        a dump holding data {{.Title}} has no type for, such as json documents, is still refused.

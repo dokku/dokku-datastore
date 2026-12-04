@@ -619,7 +619,7 @@ skip_unless_log_is_capped() {
     assert_success
     assert_output --partial -- "-m 512"
     ;;
-  redis)
+  redis | valkey)
     run container_inspect "$(service_container)" '{{ join .Config.Cmd " " }}'
     assert_success
     assert_output --partial -- "--maxmemory 512mb"
@@ -641,8 +641,8 @@ skip_unless_log_is_capped() {
   assert_success
 }
 
-@test "($DEFINITION) a service memory reaches a running redis without a rebuild" {
-  [[ "$PLUGIN" == redis ]] || skip "only redis is told a service memory while it runs"
+@test "($DEFINITION) a service memory reaches a running redis or valkey without a rebuild" {
+  [[ "$PLUGIN" == redis || "$PLUGIN" == valkey ]] || skip "only redis and valkey are told a service memory while they run"
 
   local id
   id="$(service_id)"
@@ -651,7 +651,7 @@ skip_unless_log_is_capped() {
   assert_success
   refute_stderr --partial "takes effect the next time the container is built"
 
-  run redis_maxmemory
+  run running_maxmemory
   assert_success
   assert_output "$((256 * 1024 * 1024))"
 
@@ -664,7 +664,7 @@ skip_unless_log_is_capped() {
   run "$BIN" set "$PLUGIN" "$SERVICE" service-memory
   assert_success
 
-  run redis_maxmemory
+  run running_maxmemory
   assert_success
   assert_output "0"
 
@@ -676,7 +676,7 @@ skip_unless_log_is_capped() {
   run "$BIN" start "$PLUGIN" "$SERVICE"
   assert_success
 
-  run redis_maxmemory
+  run running_maxmemory
   assert_success
   assert_output "$((128 * 1024 * 1024))"
 

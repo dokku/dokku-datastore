@@ -340,6 +340,27 @@ dokku-datastore start redis lollipop
 
 `dokku redis:set --global disable-pull true` turns fetching off, and turns it off for all of them rather than for the service image alone - docker used to pull the rest regardless of what it had been told. A command that needs an image it may not fetch says which `docker image pull` would give it one, and stops before it changes anything: an expose that cannot get the ambassador leaves the service unexposed, and a destroy that cannot get busybox leaves the service whole.
 
+## Valkey
+
+Valkey, the Linux Foundation fork of redis, is a datastore of its own, with every command a redis service has. A linked app is given a `valkey://` url in `VALKEY_URL`. Many redis clients do not accept that scheme, so an app using one is given a `redis://` url by setting its scheme before it is linked.
+
+```shell
+dokku valkey:create lollipop
+
+# a redis:// url in VALKEY_URL rather than a valkey:// one
+dokku config:set playground VALKEY_DATABASE_SCHEME=redis
+dokku valkey:link lollipop playground
+```
+
+The dump of a redis service can be imported into a valkey one. An import loads the dump in a throwaway server before replacing anything, so a dump valkey cannot load is refused and the service keeps the data it had. Loading it twice keeps the service down for longer than a redis import does.
+
+Valkey refuses dumps made by redis 7.4 and newer unless the service's `config/valkey.conf` has the line `rdb-version-check relaxed`, which is not read from the config options. A dump holding data valkey has no type for, such as json documents, is refused either way.
+
+```shell
+dokku redis:export lollipop > data.dump
+dokku valkey:import lollipop < data.dump
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -479,21 +500,21 @@ dokku redis:set --allow-restart lollipop memory 512
 
 ## Datastore memory
 
-The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's `maxmemory` and the elasticsearch heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
+The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
 
 ```shell
 dokku-datastore create memcached lollipop --service-memory 256
 
-# redis takes the new maxmemory while it runs, with no restart
+# redis and valkey take the new maxmemory while they run, with no restart
 dokku redis:set lollipop service-memory 512
 
 # memcached and elasticsearch read it when they start, so the container is built again
 dokku memcached:set --allow-restart lollipop service-memory 512
 ```
 
-A memcached service is created with 64 megabytes, which is kept for every container the service is given afterwards, and its container is left without a memory limit unless `--memory` is passed. A memcached service created before there was a service memory sizes its cache by its memory limit, or at 64 megabytes without one, until it is given one. Redis and elasticsearch services are created without one, and keep their own behaviour until they are given one: redis takes whatever its `redis.conf` says, and elasticsearch sizes its heap from the memory limit, or holds it to 512 megabytes without one.
+A memcached service is created with 64 megabytes, which is kept for every container the service is given afterwards, and its container is left without a memory limit unless `--memory` is passed. A memcached service created before there was a service memory sizes its cache by its memory limit, or at 64 megabytes without one, until it is given one. Redis, valkey and elasticsearch services are created without one, and keep their own behaviour until they are given one: redis and valkey take whatever their `redis.conf` or `valkey.conf` says, and elasticsearch sizes its heap from the memory limit, or holds it to 512 megabytes without one.
 
-When the memory limit is set too, keep the service memory below it, since a datastore that grows past the limit has its container killed. For redis, the service memory is passed after `redis.conf` and so wins over a `maxmemory` line in it, and clearing it on a running service goes back to that line, or to no limit without one. A `--maxmemory` in the config options is passed after the service memory and wins over it whenever the container starts, so set one or the other.
+When the memory limit is set too, keep the service memory below it, since a datastore that grows past the limit has its container killed. For redis and valkey, the service memory is passed after the config file and so wins over a `maxmemory` line in it, and clearing it on a running service goes back to that line, or to no limit without one. A `--maxmemory` in the config options is passed after the service memory and wins over it whenever the container starts, so set one or the other.
 
 A definition declares the setting with `x-dokku.service_memory`, and reads the value in its templates as `{{ .ServiceMemory }}`, empty when the service has none. Its `default` is what a service is created with when it is not given one, and its `change` is a command run against a running service with the new value, for a datastore that can take one while it runs. Without a `change`, a new value reaches the datastore the next time its container is built.
 
@@ -708,7 +729,7 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, couchdb and clickhouse take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis already dumps every database the server holds, so it refuses the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, couchdb and clickhouse take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
@@ -785,7 +806,7 @@ How the data is deleted is up to each datastore:
 - postgres drops the database, ending the sessions in it, and creates it again with the owner, encoding and locale it had. The extensions it had, such as `vector`, `postgis` or `timescaledb`, are created again at the image's default version, in the `public` schema. Settings made with `ALTER DATABASE` and grants on the database itself are not kept.
 - mysql and mariadb drop the database, ending the sessions in it, and create it again with the character set and collation it had. Grants on the database are kept.
 - mongo drops the database. The service account is kept, since mongo stores accounts apart from the database they belong to.
-- redis and memcached flush every key.
+- redis, valkey and memcached flush every key.
 - clickhouse drops the database and creates it again as it was declared.
 - omnisci drops every view and table in the database.
 - couchdb deletes every database whose name does not start with `_`, and creates the service's database again.
@@ -822,7 +843,7 @@ dokku mysql:set lollipop import-args -- "--max-allowed-packet=1G"
 dokku mysql:set lollipop export-args
 ```
 
-A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, couchdb and clickhouse dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
+A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb and clickhouse dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
 
 ## Clickhouse export and import
 
@@ -1082,7 +1103,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb and omnisci change the account in the datastore itself, and redis is told the new password and has the `requirepass` line of its config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb and omnisci change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 
@@ -1475,17 +1496,17 @@ dokku postgres:info lollipop --users
 
 `create-user` generates a password the way `create` does when none is given, and one of your own may follow the user name. `set-user-password` gives a user a new one, generated the same way when none is given, and rewrites the url of every app linked as that user, restarting it unless `--no-restart` is given. The apps linked as any other user hold nothing the change touches and are left alone, and the same is true of the password of the user the service was created with, which is still changed with `set lollipop password`. `destroy-database` and `destroy-user` remove what was made, asking first unless `--force` is given, and refuse while an app is linked to it. The database and user a service was created with are only removed with the service. A name may only contain lowercase letters, digits and `_`, start with a letter or `_`, and be at most 32 characters long, and the names a datastore keeps for itself are refused.
 
-Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis users are acl users with the default user's permissions, kept in `users.acl` in the data volume. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
+Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
 
 | datastore                                   | databases                                  | users |
 | ------------------------------------------- | ------------------------------------------ | ----- |
 | clickhouse, couchdb, mariadb, mongo, mysql  | made with `create-database`                | yes   |
 | omnisci, postgres and every postgres flavor | made with `create-database`                | yes   |
 | rabbitmq                                    | vhosts, made with `create-database`        | yes   |
-| redis                                       | its sixteen, numbered from 0               | yes   |
+| redis, valkey                               | their sixteen, numbered from 0             | yes   |
 | rethinkdb, solr                             | made with `create-database`, cores on solr | no    |
 
-Redis always holds sixteen databases, so there are none to make, and an app is linked to one by its index with `link --database 3`. The bound is redis's default rather than the `databases` line of the service's own config. A clickhouse or redis service made before this only takes users once its container has been made again, since the server is only told where to keep them as it starts: `create-user` says so, and `stop` and then `start` make it again. A clickhouse url using the `http` scheme names no database, so `--database` changes the native url alone.
+Redis and valkey always hold sixteen databases, so there are none to make, and an app is linked to one by its index with `link --database 3`. The bound is the server's default rather than the `databases` line of the service's own config. A clickhouse or redis service made before this only takes users once its container has been made again, since the server is only told where to keep them as it starts: `create-user` says so, and `stop` and then `start` make it again. A clickhouse url using the `http` scheme names no database, so `--database` changes the native url alone.
 
 `link` records the database and user an app was linked on in the service's `link-database` and `link-user` properties, so `unlink`, `promote`, a password change and renaming or cloning an app find the url it was given. A link on the service's own database and user records nothing, which is what every link made before looks like. An app that is already linked has to be unlinked and linked again to be moved to another database or user.
 

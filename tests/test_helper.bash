@@ -262,10 +262,11 @@ service_memory_default() {
   ' "$DEFINITION_ROOT/docker-compose.yml"
 }
 
-# the maxmemory a running redis service has, in bytes
-redis_maxmemory() {
+# the maxmemory a running redis or valkey service has, in bytes. Each ships its
+# client under its own name, and both read the password from one variable
+running_maxmemory() {
   docker container exec -e REDISCLI_AUTH="$(cat "$(service_root)/PASSWORD")" "$(service_container)" \
-    redis-cli --no-auth-warning CONFIG GET maxmemory | tail -n 1
+    "$PLUGIN-cli" --no-auth-warning CONFIG GET maxmemory | tail -n 1
 }
 
 # the password flags this definition takes, each given the value named for it,
