@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# dokku-kafka-start starts kafka the way its image does, with an account to log
+# in to.
+#
+# Kafka keeps its accounts in its data, where one can only be made ahead of the
+# server as the data directory is formatted. The image formats one with no
+# accounts, so an empty directory is formatted here first. That is every start
+# with no data rather than only the first, so a service whose data was taken away
+# still has the account its apps log in with.
+#
+# Arguments are settings the image exports before it starts kafka.
+set -eo pipefail
+
+KAFKA_BIN="/opt/kafka/bin"
+META="$KAFKA_LOG_DIRS/meta.properties"
+
+# format makes the data directory with the service's account in it. It prints
+# what the account's password is checked against, so it is only heard from when
+# it fails, and then without that.
+format() {
+  declare config output
+  config="$(mktemp)"
+  cat >"$config" <<CONFIG
+process.roles=broker,controller
+node.id=$KAFKA_NODE_ID
+controller.quorum.voters=$KAFKA_CONTROLLER_QUORUM_VOTERS
+controller.listener.names=$KAFKA_CONTROLLER_LISTENER_NAMES
+listeners=$KAFKA_LISTENERS
+advertised.listeners=$KAFKA_ADVERTISED_LISTENERS
+inter.broker.listener.name=$KAFKA_INTER_BROKER_LISTENER_NAME
+listener.security.protocol.map=$KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+log.dirs=$KAFKA_LOG_DIRS
+CONFIG
+
+  if ! output="$("$KAFKA_BIN/kafka-storage.sh" format --config "$config" \
+    --cluster-id "$("$KAFKA_BIN/kafka-storage.sh" random-uuid)" \
+    --add-scram "SCRAM-SHA-512=[name=$DOKKU_KAFKA_USER,password=$DOKKU_KAFKA_PASSWORD]" 2>&1)"; then
+    grep -v "UserScramCredentialRecord" <<<"$output" >&2
+    exit 1
+  fi
+  rm -f "$config"
+}
+
+main() {
+  if [[ ! -f "$META" ]]; then
+    echo "===> Formatting $KAFKA_LOG_DIRS"
+    format
+  fi
+
+  # the image refuses a data directory formatted with any other id
+  CLUSTER_ID="$(sed -n 's/^cluster\.id=//p' "$META")"
+  export CLUSTER_ID
+
+  # only needed to format
+  unset DOKKU_KAFKA_PASSWORD
+
+  exec /etc/kafka/docker/run "$@"
+}
+
+main "$@"

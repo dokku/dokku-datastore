@@ -151,3 +151,65 @@ func TestCheckExposedPortCount(t *testing.T) {
 		})
 	}
 }
+
+// A linked app and a client off the host are told apart by the port each comes in
+// on, so an exposed kafka is reached on a port of its own while the port it is
+// reported on stays the one its dsn names.
+func TestAnExposedServiceIsReachedOnItsExposedTarget(t *testing.T) {
+	kafka := Datastores["kafka"]
+	withServiceRoot(t, kafka, "lollipop")
+	t.Setenv("DOKKU_LIB_ROOT", DokkuLibRoot)
+
+	properties := kafka.Properties()
+	if !reflect.DeepEqual(properties.Ports, []int{9092}) || !reflect.DeepEqual(properties.PublishedPorts, []int{9094}) {
+		t.Errorf("expected port 9092 published on 9094, got %v and %v", properties.Ports, properties.PublishedPorts)
+	}
+
+	if err := common.PropertyWrite(properties.CommandPrefix, "lollipop", ExposeModeProperty, ExposeModeDirect); err != nil {
+		t.Fatalf("failed to write the property: %v", err)
+	}
+
+	expected := []string{"1234:9094"}
+	if specs := DirectPublishSpecs(kafka, "lollipop", []string{"1234"}); !reflect.DeepEqual(specs, expected) {
+		t.Errorf("expected %v, got %v", expected, specs)
+	}
+}
+
+func TestExposedAddress(t *testing.T) {
+	tests := []struct {
+		name       string
+		datastore  string
+		exposeHost string
+		hostPorts  []string
+		expected   string
+	}{
+		{name: "not exposed", datastore: "kafka", exposeHost: "kafka.example.com"},
+		{name: "exposed", datastore: "kafka", exposeHost: "kafka.example.com", hostPorts: []string{"1234"}, expected: "kafka.example.com:1234"},
+		{name: "bound on an address", datastore: "kafka", exposeHost: "kafka.example.com", hostPorts: []string{"[::1]:1234"}, expected: "kafka.example.com:1234"},
+		{name: "on an IPv6 host", datastore: "kafka", exposeHost: "2001:db8::1", hostPorts: []string{"1234"}, expected: "[2001:db8::1]:1234"},
+		{name: "with no public host", datastore: "kafka", hostPorts: []string{"1234"}, expected: "dokku-kafka-lollipop:1234"},
+		{name: "a datastore that tells clients nothing", datastore: "redis", exposeHost: "redis.example.com", hostPorts: []string{"1234"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			datastore := Datastores[test.datastore]
+			withServiceRoot(t, datastore, "lollipop")
+			t.Setenv("DOKKU_LIB_ROOT", DokkuLibRoot)
+			t.Setenv("DOKKU_ROOT", t.TempDir())
+
+			if err := common.PropertyWrite(test.datastore, "lollipop", ExposeHostProperty, test.exposeHost); err != nil {
+				t.Fatalf("failed to write the property: %v", err)
+			}
+
+			if actual := ExposedAddress(datastore, "lollipop", test.hostPorts); actual != test.expected {
+				t.Errorf("expected %q, got %q", test.expected, actual)
+			}
+
+			lacks := test.datastore == "kafka" && test.exposeHost == ""
+			if actual := LacksExposedHost(datastore, "lollipop"); actual != lacks {
+				t.Errorf("expected lacking a public host to be %t, got %t", lacks, actual)
+			}
+		})
+	}
+}

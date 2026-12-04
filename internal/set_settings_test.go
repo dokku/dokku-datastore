@@ -606,3 +606,18 @@ func TestSetServiceMemoryIsRefusedWhereItCannotBeTold(t *testing.T) {
 		t.Errorf("expected clearing it to be accepted, got %s", err)
 	}
 }
+
+// Kafka tells its clients the host it is exposed on, so a new one waits for the
+// service to be reexposed. Every other datastore only has it reported.
+func TestExposeHostTakesEffectByDatastore(t *testing.T) {
+	property, ok := LookupSettableProperty(service.ExposeHostProperty)
+	if !ok {
+		t.Fatalf("expected %s to be settable", service.ExposeHostProperty)
+	}
+
+	for datastore, expected := range map[string]PropertyEffect{"redis": EffectImmediately, "kafka": EffectReexpose} {
+		if actual := property.Effect(service.Datastores[datastore].Definition); actual != expected {
+			t.Errorf("expected the effect on %s to be %d, got %d", datastore, expected, actual)
+		}
+	}
+}

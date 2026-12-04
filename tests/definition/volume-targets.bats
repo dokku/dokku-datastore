@@ -203,7 +203,7 @@ volume_key_or_skip() {
 # datastore keeps it
 follows_a_move() {
   case "$DEFINITION" in
-  opensearch-* | redis | typesense | valkey) return 0 ;;
+  kafka | opensearch-* | redis | typesense | valkey) return 0 ;;
   esac
   return 1
 }
