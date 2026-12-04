@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""Exports, imports and resets the data of an opensearch service.
+
+An export is a tar of an opensearch snapshot, along with the index templates,
+component templates and ingest pipelines the data is written through. Opensearch
+has no dump of its own, and a snapshot is the only copy that keeps the mappings,
+settings and aliases of an index as the server knows them.
+
+The server reads and writes snapshots on its own filesystem, so this runs beside
+it with the service's volumes, and each snapshot goes in a repository of its own
+that is removed afterwards.
+
+Called as export, import or reset. An export is written to stdout and an import
+read from stdin, so everything diagnostic goes to stderr.
+
+Shared by opensearch-2 and -3, whose apis are the same.
+"""
+import base64
+import io
+import json
+import os
+import shutil
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+HOST = os.environ.get("OPENSEARCH_HOST", "127.0.0.1")
+PORT = os.environ.get("OPENSEARCH_PORT", "9200")
+USER = os.environ["OPENSEARCH_USER"]
+PASSWORD = os.environ["OPENSEARCH_PASSWORD"]
+SNAPSHOTS = os.environ.get("OPENSEARCH_SNAPSHOTS", "/usr/share/opensearch/snapshots")
+TIMEOUT_SECONDS = 120
+
+# written last, so an archive that was cut short is known by not having it
+MANIFEST = "dokku-opensearch.json"
+SNAPSHOT = "dokku"
+
+# what the server writes for itself without hiding it behind a leading dot: its
+# slowest queries, and its audit log when an operator turns that on
+SERVER_INDICES = ("top_queries-", "security-auditlog-")
+SERVER_TEMPLATES = ("query_insights_top_queries_template",)
+
+# a request line holds every name being deleted, and opensearch refuses one
+# longer than 4kb, so the names are sent a batch at a time
+BATCH_LENGTH = 3000
+
+
+class Failure(Exception):
+    """Something that went wrong, described for whoever ran the command."""
+
+
+def request(path, method="GET", body=None, missing=None):
+    credentials = base64.b64encode("{}:{}".format(USER, PASSWORD).encode()).decode()
+    headers = {"Authorization": "Basic " + credentials, "Content-Type": "application/json"}
+    data = None if body is None else json.dumps(body).encode()
+    url = "http://{}:{}/{}".format(HOST, PORT, path)
+    message = urllib.request.Request(url, data=data, headers=headers, method=method)
+
+    try:
+        with urllib.request.urlopen(message) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 404 and missing is not None:
+            return missing
+        raise Failure("{} {} failed: {}".format(method, path.split("?")[0], error.read().decode()))
+
+
+def wait():
+    # the port answers before the server has loaded its accounts, and a request
+    # made then is refused whatever its password
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while True:
+        try:
+            request("_cluster/health?wait_for_status=yellow&timeout=10s")
+            return
+        except (Failure, OSError) as error:
+            if time.monotonic() > deadline:
+                raise Failure("the service is not ready: {}".format(error))
+            time.sleep(1)
+
+
+def holds(name):
+    """Whether a name is an app's data rather than something of the server's."""
+    return not name.startswith(".") and not name.startswith(SERVER_INDICES)
+
+
+def stored():
+    """The data streams and indices an app could have written to, and which of
+    the indices are closed."""
+    streams = request("_data_stream").get("data_streams", [])
+    indices = request("_cat/indices?format=json&h=index,status&expand_wildcards=all")
+    indices = [index for index in indices if holds(index["index"])]
+    return (
+        sorted(stream["name"] for stream in streams if holds(stream["name"])),
+        sorted(index["index"] for index in indices),
+        sorted(index["index"] for index in indices if index["status"] == "close"),
+    )
+
+
+def batches(names):
+    batch = []
+    length = 0
+    for name in names:
+        quoted = urllib.parse.quote(name, safe="")
+        if batch and length + len(quoted) + 1 > BATCH_LENGTH:
+            yield ",".join(batch)
+            batch = []
+            length = 0
+        batch.append(quoted)
+        length += len(quoted) + 1
+
+    if batch:
+        yield ",".join(batch)
+
+
+def clear():
+    # data streams go first, as the indices backing one cannot be deleted while
+    # it exists
+    streams, indices, _ = stored()
+    for batch in batches(streams):
+        request("_data_stream/" + batch, method="DELETE")
+    for batch in batches(indices):
+        request(batch, method="DELETE")
+
+
+def read_configuration():
+    def named(response, key, item):
+        return {
+            entry["name"]: entry[item]
+            for entry in response.get(key, [])
+            if not entry["name"].startswith(".") and entry["name"] not in SERVER_TEMPLATES
+        }
+
+    return {
+        "_component_template": named(request("_component_template"), "component_templates", "component_template"),
+        "_index_template": named(request("_index_template"), "index_templates", "index_template"),
+        "_template": {name: body for name, body in request("_template").items() if not name.startswith(".")},
+        "_ingest/pipeline": request("_ingest/pipeline", missing={}),
+    }
+
+
+def write_configuration(configuration):
+    # in the order read_configuration lists them, since an index template is
+    # refused until the component templates it is made of exist
+    for kind in ("_component_template", "_ingest/pipeline", "_index_template", "_template"):
+        for name, body in configuration.get(kind, {}).items():
+            request("{}/{}".format(kind, urllib.parse.quote(name, safe="")), method="PUT", body=body)
+
+
+class Repository:
+    """A directory the server keeps a snapshot in, removed when done with."""
+
+    def __init__(self, purpose):
+        self.name = "dokku-{}-{}".format(purpose, uuid.uuid4().hex)
+        self.path = os.path.join(SNAPSHOTS, self.name)
+        self.keep = False
+
+    def __enter__(self):
+        owner = os.stat(SNAPSHOTS)
+        os.mkdir(self.path, 0o770)
+        os.chown(self.path, owner.st_uid, owner.st_gid)
+        return self
+
+    def __exit__(self, *_):
+        if self.keep:
+            return
+        try:
+            request("_snapshot/" + self.name, method="DELETE", missing={})
+        except (Failure, OSError) as error:
+            sys.stderr.write("unable to forget snapshot repository {}: {}\n".format(self.name, error))
+        shutil.rmtree(self.path, ignore_errors=True)
+
+    def register(self):
+        request("_snapshot/" + self.name, method="PUT", body={"type": "fs", "settings": {"location": self.path}})
+
+    def save(self, names):
+        result = request(
+            "_snapshot/{}/{}?wait_for_completion=true".format(self.name, SNAPSHOT),
+            method="PUT",
+            body={"indices": names, "include_global_state": False},
+        )["snapshot"]
+        if result["state"] != "SUCCESS":
+            raise Failure("the snapshot was not complete: {}".format(json.dumps(result.get("failures", result["state"]))))
+
+    def restore(self, names, closed):
+        # everything in the snapshot, rather than by name: the security plugin
+        # does not know a data stream in a snapshot by its name, and refuses it.
+        # Asked for as a wildcard, since a request naming nothing restores only
+        # the data streams of a snapshot that has any
+        result = request(
+            "_snapshot/{}/{}/_restore?wait_for_completion=true".format(self.name, SNAPSHOT),
+            method="POST",
+            body={"indices": "*", "include_global_state": False},
+        )["snapshot"]
+        if result["shards"]["failed"]:
+            raise Failure("{} of {} shards could not be restored".format(result["shards"]["failed"], result["shards"]["total"]))
+
+        streams, indices, _ = stored()
+        missing = sorted(set(names) - set(streams + indices))
+        if missing:
+            raise Failure("not everything was restored, {} is missing".format(", ".join(missing)))
+
+        # an index is always restored open
+        for name in closed:
+            request(urllib.parse.quote(name, safe="") + "/_close", method="POST")
+
+
+def export_data():
+    streams, indices, closed = stored()
+    names = streams + indices
+
+    with Repository("export") as repository:
+        repository.register()
+        if names:
+            repository.save(names)
+
+        manifest = json.dumps({"names": names, "closed": closed, "configuration": read_configuration()}).encode()
+        entry = tarfile.TarInfo(MANIFEST)
+        entry.size = len(manifest)
+        entry.mtime = int(time.time())
+
+        with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+            archive.add(repository.path, arcname="snapshot")
+            archive.addfile(entry, io.BytesIO(manifest))
+        sys.stdout.buffer.flush()
+
+
+def unpack(repository):
+    """Unpacks the archive on stdin into a repository, and returns its manifest."""
+    manifest = None
+    owner = os.stat(SNAPSHOTS)
+    try:
+        with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
+            for entry in archive:
+                if entry.name == MANIFEST:
+                    manifest = json.load(archive.extractfile(entry))
+                    continue
+
+                if entry.name != "snapshot" and not entry.name.startswith("snapshot/"):
+                    raise Failure("the archive is not one written by an opensearch export")
+                entry.name = os.path.relpath(entry.name, "snapshot")
+                if entry.name != ".":
+                    archive.extract(entry, repository.path, filter="data")
+    except (tarfile.TarError, ValueError, EOFError) as error:
+        raise Failure("the archive could not be read: {}".format(error))
+
+    if manifest is None:
+        raise Failure("the archive is incomplete, or is not one written by an opensearch export")
+
+    for directory, directories, files in os.walk(repository.path):
+        for name in directories + files:
+            os.chown(os.path.join(directory, name), owner.st_uid, owner.st_gid)
+
+    return manifest
+
+
+def auto_create(value):
+    request("_cluster/settings", method="PUT", body={"transient": {"action.auto_create_index": value}})
+
+
+def import_data():
+    with Repository("import") as incoming, Repository("previous") as previous:
+        manifest = unpack(incoming)
+        incoming.register()
+        if manifest["names"]:
+            request("_snapshot/{}/{}".format(incoming.name, SNAPSHOT))
+
+        streams, indices, closed = stored()
+        before = streams + indices
+        configuration = read_configuration()
+        previous.register()
+        if before:
+            previous.save(before)
+
+        # a linked app keeps writing while this runs, and an index it made again
+        # in between would stop the one in the archive from being restored
+        setting = request("_cluster/settings?flat_settings=true")["transient"].get("action.auto_create_index")
+        auto_create("false")
+        try:
+            try:
+                clear()
+                if manifest["names"]:
+                    incoming.restore(manifest["names"], manifest["closed"])
+                write_configuration(manifest["configuration"])
+            except (Failure, OSError) as error:
+                sys.stderr.write("the import failed, putting back the data the service had\n")
+                try:
+                    clear()
+                    if before:
+                        previous.restore(before, closed)
+                    write_configuration(configuration)
+                except (Failure, OSError):
+                    previous.keep = True
+                    sys.stderr.write("the data could not be put back, and is kept in the snapshot repository {}\n".format(previous.name))
+                    raise
+                raise error
+        finally:
+            auto_create(setting)
+
+
+def main():
+    actions = {"export": export_data, "import": import_data, "reset": clear}
+    if len(sys.argv) != 2 or sys.argv[1] not in actions:
+        sys.stderr.write("usage: dokku-opensearch-data export|import|reset\n")
+        return 2
+
+    try:
+        wait()
+        actions[sys.argv[1]]()
+    except (Failure, OSError) as error:
+        sys.stderr.write("unable to {} the data: {}\n".format(sys.argv[1], error))
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

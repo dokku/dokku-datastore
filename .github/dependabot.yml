@@ -80,6 +80,21 @@ updates:
     schedule:
       interval: "daily"
 
+  - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/opensearch-2"
+    schedule:
+      interval: "daily"
+    # opensearch-2 exists to keep services on 2.x running what they were created
+    # with, so crossing a major here would empty it of its purpose
+    ignore:
+      - dependency-name: "opensearchproject/opensearch"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/opensearch-3"
+    schedule:
+      interval: "daily"
+
   # postgres-14, postgres-15, postgres-16 and postgres-18 are held inside their
   # majors the way postgres-17 is
   - package-ecosystem: "docker"

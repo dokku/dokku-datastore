@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# dokku-opensearch-users manages the accounts of an opensearch service.
+#
+# Called as:
+#   wait              waits until the service takes its own account
+#   create <user>     makes a user that can read and write data, and nothing else
+#   change <user>     gives an account the password in NEW_PASSWORD
+#   destroy <user>    removes a user
+#
+# It runs in the service's own image, for the tool there that hashes a password.
+# The api refuses a password it finds weak, and dokku takes any, so the server is
+# handed the hash rather than the password.
+#
+# Passwords arrive in the environment and reach curl through a file descriptor,
+# so they never show up in the container's process table.
+set -eo pipefail
+
+OPENSEARCH_HOME="${OPENSEARCH_HOME:-/usr/share/opensearch}"
+URL="http://127.0.0.1:9200"
+ROLE="dokku_users"
+TIMEOUT_SECONDS=120
+
+# quote escapes a value for a double quoted string in a curl config file
+quote() {
+  declare value="${1//\\/\\\\}"
+  echo "${value//\"/\\\"}"
+}
+
+# request sends stdin to the service as its own account, and prints the answer
+request() {
+  declare method="$1" path="$2"
+  curl --silent --show-error --fail-with-body --request "$method" \
+    --header "Content-Type: application/json" --data-binary @- \
+    --config <(printf 'user = "%s"\n' "$(quote "$OPENSEARCH_USER:$OPENSEARCH_PASSWORD")") \
+    "$URL/$path"
+}
+
+# change runs a request that changes an account, and is quiet unless it fails
+change() {
+  declare output
+  if ! output="$(request "$@")"; then
+    echo "$output" >&2
+    return 1
+  fi
+}
+
+# hash_password prints the hash of NEW_PASSWORD
+hash_password() {
+  OPENSEARCH_JAVA_HOME="$OPENSEARCH_HOME/jdk" \
+    bash "$OPENSEARCH_HOME/plugins/opensearch-security/tools/hash.sh" -env NEW_PASSWORD | tail -n 1
+}
+
+# the port answers before the server has loaded its accounts, and a request made
+# then is refused whatever its password
+wait_until_ready() {
+  declare deadline=$((SECONDS + TIMEOUT_SECONDS)) output
+  until output="$(request GET "_cluster/health?wait_for_status=yellow&timeout=10s" </dev/null 2>&1)"; do
+    if ((SECONDS > deadline)); then
+      echo "the service is not ready: $output" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+main() {
+  declare action="$1" user="$2" hash
+  : "${OPENSEARCH_USER:?OPENSEARCH_USER is required}"
+  : "${OPENSEARCH_PASSWORD:?OPENSEARCH_PASSWORD is required}"
+
+  wait_until_ready
+
+  case "$action" in
+  wait) ;;
+  create)
+    hash="$(hash_password)"
+    # every index but the ones the server keeps for itself, which start with a
+    # dot
+    change PUT "_plugins/_security/api/roles/$ROLE" <<'EOF'
+{
+  "cluster_permissions": ["cluster_composite_ops", "cluster_monitor"],
+  "index_permissions": [{"index_patterns": ["/^[^.].*/"], "allowed_actions": ["indices_all"]}]
+}
+EOF
+    change PUT "_plugins/_security/api/internalusers/$user" <<<"{\"hash\": \"$hash\", \"opendistro_security_roles\": [\"$ROLE\"]}"
+    ;;
+  change)
+    hash="$(hash_password)"
+    change PATCH "_plugins/_security/api/internalusers/$user" <<<"[{\"op\": \"add\", \"path\": \"/hash\", \"value\": \"$hash\"}]"
+    ;;
+  destroy)
+    change DELETE "_plugins/_security/api/internalusers/$user" </dev/null
+    ;;
+  *)
+    echo "usage: dokku-opensearch-users wait|create|change|destroy [<user>]" >&2
+    return 2
+    ;;
+  esac
+}
+
+main "$@"

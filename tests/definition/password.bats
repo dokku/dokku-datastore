@@ -105,6 +105,11 @@ logs_in() {
   couchdb:password)
     [[ "$(http_status_with "http://$SERVICE:$password@127.0.0.1:5984/_all_dbs")" == 200 ]]
     ;;
+  # the port answers before the server takes any account, so it waits for the
+  # server first
+  opensearch:password)
+    [[ "$(http_status_with --retry 60 --retry-delay 1 --retry-connrefused -u "$SERVICE:$password" http://127.0.0.1:9200/)" == 200 ]]
+    ;;
   meilisearch:password)
     [[ "$(http_status_with -H "Authorization: Bearer $password" http://127.0.0.1:7700/keys)" == 200 ]]
     ;;
