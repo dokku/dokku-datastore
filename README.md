@@ -34,6 +34,12 @@ DEFINITION=redis bats tests/backends.bats
 DEFINITION=redis bats tests/sdk.bats
 ```
 
+A pull request, and a push to main, only runs the integration tests of what it changes. A changed definition is tested in full, along with the previous major where upgrading from it migrates the data. A change to the tests runs on one definition per datastore, and a change to the code they share runs everything. Every definition is also tested once a day, and whenever the `test` workflow is run by hand. `tests/matrix` is what decides, and prints what a branch would run:
+
+```shell
+git diff --name-only --no-renames origin/main... | go run ./tests/matrix
+```
+
 ## Usage
 
 ```text

@@ -9,9 +9,15 @@ on:
   push:
     branches:
       - "main"
+  # everything, since a change only runs the tests of what it affects
+  schedule:
+    - cron: "30 8 * * *"
+  workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # a pull request only needs its latest push tested, where each push to main
+  # tests a change of its own and is never cancelled by the next
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -30,31 +36,45 @@ jobs:
     name: definitions
     runs-on: ubuntu-24.04
     outputs:
-      matrix: ${{ steps.list.outputs.matrix }}
+      docker-test: ${{ steps.select.outputs.docker-test }}
+      backend-agreement: ${{ steps.select.outputs.backend-agreement }}
     steps:
       - uses: actions/checkout@v7
-      # read from the tree rather than listed here, so a new datastore is a
-      # definition directory and not also a workflow edit
-      - id: list
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: "go.mod"
+      # only what the change affects, and everything when there is no change to
+      # compare. The diff is written to a file since a pipe would hide it failing,
+      # and no changed paths is no tests
+      - id: select
+        env:
+          # a pull request is checked out merged into its base
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
-          names="$(ls internal/registry/definitions)"
-          filter='split("\n") | map(select(length > 0))'
-          matrix="$(jq -R -s -c "$filter" <<<"$names")"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "$matrix"
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}"; then
+            git diff --name-only --no-renames "$BASE" HEAD >"$RUNNER_TEMP/changed"
+            go run ./tests/matrix <"$RUNNER_TEMP/changed" >"$RUNNER_TEMP/matrix"
+          else
+            go run ./tests/matrix --all >"$RUNNER_TEMP/matrix"
+          fi
+          cat "$RUNNER_TEMP/matrix"
+          cat "$RUNNER_TEMP/matrix" >>"$GITHUB_OUTPUT"
 
   docker-test:
     name: "docker-test (${{ matrix.definition }}, ${{ matrix.backend }})"
     runs-on: ubuntu-24.04
     needs: definitions
+    # github fails a matrix with nothing in it
+    if: needs.definitions.outputs.docker-test != '[]'
     strategy:
-      # one broken datastore must not hide the state of the other twenty one
+      # one broken datastore must not hide the state of the others
       fail-fast: false
       matrix:
-        definition: ${{ fromJSON(needs.definitions.outputs.matrix) }}
-        # every definition is exercised through both execution backends, since
-        # the whole claim is that they produce the same container
-        backend: ["docker", "compose"]
+        # a changed definition is exercised through both execution backends,
+        # since the whole claim is that they produce the same container
+        include: ${{ fromJSON(needs.definitions.outputs.docker-test) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -71,20 +91,24 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       # no dokku: the binary needs a data root and a user to own what it writes,
       # which keeps this a check of the definition rather than of dokku
-      - run: bats --print-output-on-failure tests/definition
+      - run: |
+          read -ra files <<<"$TESTS"
+          bats --print-output-on-failure "${files[@]}"
         env:
           BATS_LIB_PATH: ${{ steps.setup-bats.outputs.lib-path }}
           DEFINITION: ${{ matrix.definition }}
           BACKEND: ${{ matrix.backend }}
+          TESTS: ${{ matrix.tests }}
 
   backend-agreement:
     name: "backend-agreement (${{ matrix.definition }})"
     runs-on: ubuntu-24.04
     needs: definitions
+    if: needs.definitions.outputs.backend-agreement != '[]'
     strategy:
       fail-fast: false
       matrix:
-        definition: ${{ fromJSON(needs.definitions.outputs.matrix) }}
+        include: ${{ fromJSON(needs.definitions.outputs.backend-agreement) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
