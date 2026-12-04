@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -531,13 +532,17 @@ func GenerateRandomHexString(length int) (string, error) {
 // GenerateRandomPorts generates one random port for each protocol, free over
 // that protocol on an address, or on localhost when it is empty. A port free on
 // localhost may already be taken on another address, so a service exposed on
-// one is given ports checked there.
+// one is given ports checked there. No port is given twice, though one already
+// picked is free again by the time the next is.
 func GenerateRandomPorts(address string, protocols []string) ([]int, error) {
 	var ports []int
-	for _, protocol := range protocols {
-		port, err := GetAvailablePort(address, protocol)
+	for len(ports) < len(protocols) {
+		port, err := GetAvailablePort(address, protocols[len(ports)])
 		if err != nil {
 			return nil, err
+		}
+		if slices.Contains(ports, port) {
+			continue
 		}
 		ports = append(ports, port)
 	}

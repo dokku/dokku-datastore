@@ -1269,6 +1269,32 @@ func TestGetAvailablePort(t *testing.T) {
 	}
 }
 
+// Each port is let go before the next is picked, so the kernel may hand the same
+// one out again, and a service cannot publish two of its ports on one. Enough are
+// asked for that a repeat is all but certain unless it is picked again.
+func TestGenerateRandomPortsAreDistinct(t *testing.T) {
+	protocols := make([]string, 2000)
+	for i := range protocols {
+		protocols[i] = "tcp"
+	}
+
+	ports, err := GenerateRandomPorts("127.0.0.1", protocols)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ports) != len(protocols) {
+		t.Fatalf("expected %d ports, got %d", len(protocols), len(ports))
+	}
+
+	seen := map[int]bool{}
+	for _, port := range ports {
+		if seen[port] {
+			t.Fatalf("expected every port to be distinct, got %d twice", port)
+		}
+		seen[port] = true
+	}
+}
+
 // A udp port is given a port no udp socket holds, which a tcp check cannot
 // see: one bound over udp alone is free as far as tcp is concerned.
 func TestGetAvailablePortChecksUDPOverUDP(t *testing.T) {
