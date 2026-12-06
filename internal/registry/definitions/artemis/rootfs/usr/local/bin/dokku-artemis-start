@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# dokku-artemis-start starts artemis on the broker instance in the service's data
+# directory, making that instance the first time there is none.
+#
+# The instance is a directory of scripts and configuration that name the path it
+# was made at, so it is made where the data volume is mounted rather than where
+# the image would make it. An instance that was made at another path, because
+# the volume was moved, is pointed at the one it is mounted at, and one made by
+# another release of artemis is upgraded in place, which is how artemis brings
+# one up to date.
+#
+# Arguments are options for the broker's jvm, given after the ones made here so
+# that they win.
+set -eo pipefail
+
+ARTEMIS_HOME="/opt/artemis"
+INSTANCE="${DOKKU_ARTEMIS_INSTANCE:?}"
+MARKER="$INSTANCE/etc/dokku-artemis.version"
+PEMCFG="/tmp/dokku-artemis/server.pemcfg"
+
+# the release of artemis in the image, read from the name of its server jar
+image_version() {
+  declare jar
+  for jar in "$ARTEMIS_HOME"/lib/artemis-server-*.jar; do
+    jar="${jar##*/artemis-server-}"
+    echo "${jar%.jar}"
+    return
+  done
+}
+
+# the path the instance was made at, or last upgraded at
+instance_path() {
+  sed -n "s/^ARTEMIS_INSTANCE='\(.*\)'$/\1/p" "$INSTANCE/etc/artemis.profile"
+}
+
+create() {
+  echo "===> Creating the broker instance in $INSTANCE"
+  "$ARTEMIS_HOME/bin/artemis" create "$INSTANCE" \
+    --user "$DOKKU_ARTEMIS_USER" --password "$DOKKU_ARTEMIS_PASSWORD" \
+    --require-login --silent --no-hornetq-acceptor \
+    --http-host 0.0.0.0 --relax-jolokia >/dev/null
+}
+
+# points an instance that was made at another path at the one it is mounted at.
+# The path is written into the scripts and the profiles artemis made, and into
+# the bootstrap.xml that names its broker.xml, which an upgrade cannot change
+# for it, since it finds the instance through them
+rehome() {
+  declare from="$1" file content
+  echo "===> Moving the broker instance from $from to $INSTANCE"
+  for file in bin/artemis bin/artemis-service etc/artemis.profile etc/artemis-utility.profile etc/bootstrap.xml; do
+    if [[ -f "$INSTANCE/$file" ]] && grep -qF -- "$from" "$INSTANCE/$file"; then
+      content="$(cat "$INSTANCE/$file")"
+      printf "%s\n" "${content//"$from"/"$INSTANCE"}" >"$INSTANCE/$file"
+    fi
+  done
+}
+
+upgrade() {
+  echo "===> Upgrading the broker instance in $INSTANCE"
+  "$ARTEMIS_HOME/bin/artemis" upgrade "$INSTANCE" >/dev/null
+}
+
+# the heap is the service memory when the service has one, and otherwise half
+# the memory limit. With neither it is held to 512m rather than the 2G the
+# instance's profile asks for
+heap() {
+  if [[ -n "$DOKKU_ARTEMIS_SERVICE_MEMORY" ]]; then
+    echo "-Xms${DOKKU_ARTEMIS_SERVICE_MEMORY}m -Xmx${DOKKU_ARTEMIS_SERVICE_MEMORY}m"
+  elif [[ -n "$DOKKU_ARTEMIS_MEMORY" ]]; then
+    echo "-Xms$((DOKKU_ARTEMIS_MEMORY / 2))m -Xmx$((DOKKU_ARTEMIS_MEMORY / 2))m"
+  else
+    echo "-Xms512m -Xmx512m"
+  fi
+}
+
+main() {
+  declare version properties from
+  version="$(image_version)"
+
+  if [[ ! -f "$INSTANCE/etc/broker.xml" ]]; then
+    create
+    echo "$version" >"$MARKER"
+  else
+    from="$(instance_path)"
+    if [[ -n "$from" ]] && [[ "$from" != "$INSTANCE" ]]; then
+      rehome "$from"
+    fi
+    if [[ "$(cat "$MARKER" 2>/dev/null)" != "$version" ]]; then
+      upgrade
+      echo "$version" >"$MARKER"
+    fi
+  fi
+
+  # only needed to make the instance. The account is kept in its user file
+  unset DOKKU_ARTEMIS_PASSWORD
+
+  # the certificate and its key, named for the tls acceptor and the console. Made
+  # here rather than kept beside them, so that it follows a moved certs volume
+  mkdir -p "${PEMCFG%/*}"
+  printf "%s\n" "source.key=$DOKKU_ARTEMIS_CERTS/server.key" "source.cert=$DOKKU_ARTEMIS_CERTS/server.crt" >"$PEMCFG"
+
+  # read by the broker alone, rather than by every command run beside it. The
+  # console is served over https beside http, which artemis only takes from
+  # system properties or the bootstrap.xml an upgrade rewrites
+  JAVA_ARGS_APPEND="$(heap)"
+  JAVA_ARGS_APPEND+=" -Dwebconfig.bindings.tls.uri=https://0.0.0.0:8443"
+  JAVA_ARGS_APPEND+=" -Dwebconfig.bindings.tls.keyStoreType=PEMCFG"
+  JAVA_ARGS_APPEND+=" -Dwebconfig.bindings.tls.keyStorePath=$PEMCFG"
+  # the certificate names no host, so the host a request names is not checked
+  # against it, or every request would be refused
+  JAVA_ARGS_APPEND+=" -Dwebconfig.bindings.tls.sniHostCheck=false"
+  JAVA_ARGS_APPEND+=" -Dwebconfig.bindings.tls.apps.console.url=console"
+  JAVA_ARGS_APPEND+=" -Dwebconfig.bindings.tls.apps.console.war=console.war"
+  if [[ "$#" -gt 0 ]]; then
+    JAVA_ARGS_APPEND+=" $*"
+  fi
+  export JAVA_ARGS_APPEND
+
+  # the operator's own properties are read first, as artemis would without
+  # being told of any, and the ones this service is run with after them
+  properties="$DOKKU_ARTEMIS_CONFIG/"
+  if [[ -f "$INSTANCE/etc/broker.properties" ]]; then
+    properties="$INSTANCE/etc/broker.properties,$properties"
+  fi
+
+  cd "$INSTANCE"
+  exec ./bin/artemis run --properties "$properties"
+}
+
+main "$@"

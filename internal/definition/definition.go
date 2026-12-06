@@ -96,6 +96,12 @@ type Service struct {
 	// its data volume here so that it can write to it wherever it is mounted.
 	WorkingDir string `yaml:"working_dir"`
 
+	// Entrypoint replaces the image's own, templated, and the image's own is kept
+	// when it is not given. An image whose entrypoint runs its own program with
+	// whatever command it is handed, as artemis's does, has it cleared with an
+	// empty one, so that the command is what the container starts.
+	Entrypoint *string `yaml:"entrypoint"`
+
 	// Volumes are bind mounts. Every source must be rooted at {{ .HostRoot }},
 	// which is validated, so a mount is always absolute and always inside the
 	// service's own directory.

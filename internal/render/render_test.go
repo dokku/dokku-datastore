@@ -382,6 +382,96 @@ func TestKafkaEnvironment(t *testing.T) {
 	}
 }
 
+// Artemis clears the image's entrypoint, which would otherwise make an instance
+// of its own and run the start script as a command of it. The start script is
+// told the memory it sizes the heap from, and where each volume is, so that the
+// instance it makes or moves is the one in the data volume.
+func TestArtemisEnvironment(t *testing.T) {
+	loaded, err := registry.Load(registry.LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	artemis, ok := loaded.Definition("artemis")
+	if !ok {
+		t.Fatal("expected an artemis definition")
+	}
+
+	tests := []struct {
+		name          string
+		memory        string
+		serviceMemory string
+		target        map[string]string
+		env           map[string]string
+		workingDir    string
+	}{
+		{
+			name:       "nothing set",
+			env:        map[string]string{"DOKKU_ARTEMIS_INSTANCE": "/var/lib/artemis-instance", "DOKKU_ARTEMIS_CONFIG": "/etc/dokku-artemis", "DOKKU_ARTEMIS_CERTS": "/certs"},
+			workingDir: "/var/lib/artemis-instance",
+		},
+		{
+			name:          "a service memory and a limit",
+			memory:        "2048",
+			serviceMemory: "768",
+			env:           map[string]string{"DOKKU_ARTEMIS_MEMORY": "2048", "DOKKU_ARTEMIS_SERVICE_MEMORY": "768"},
+			workingDir:    "/var/lib/artemis-instance",
+		},
+		{
+			name:       "a moved data volume",
+			target:     map[string]string{"data": "/dokku-moved"},
+			env:        map[string]string{"DOKKU_ARTEMIS_INSTANCE": "/dokku-moved"},
+			workingDir: "/dokku-moved",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			args, err := ContainerArgs(Input{
+				Definition: artemis,
+				Scope: definition.Scope{
+					ServiceName:   "lollipop",
+					ContainerName: "dokku.artemis.lollipop",
+					Host:          "dokku-artemis-lollipop",
+					Image:         artemis.DefaultImage,
+					ImageVersion:  artemis.DefaultImageVersion,
+					HostRoot:      "/var/lib/dokku/services/artemis/lollipop",
+					ServiceRoot:   "/var/lib/dokku/services/artemis/lollipop",
+					Memory:        test.memory,
+					ServiceMemory: test.serviceMemory,
+					Target:        test.target,
+					Port:          map[string]int{"native": 61616},
+					Secret:        map[string]string{"password": "secret"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("unable to render: %s", err)
+			}
+
+			if args.Entrypoint == nil || *args.Entrypoint != "" {
+				t.Errorf("expected the image's entrypoint to be cleared, got %v", args.Entrypoint)
+			}
+
+			if args.WorkingDir != test.workingDir {
+				t.Errorf("expected the working directory %q, got %q", test.workingDir, args.WorkingDir)
+			}
+
+			for name, expected := range test.env {
+				if actual := args.Env[name]; actual != expected {
+					t.Errorf("expected %s=%q, got %q", name, expected, actual)
+				}
+			}
+
+			// an unset memory is left out rather than passed empty
+			if test.memory == "" {
+				if _, ok := args.Env["DOKKU_ARTEMIS_MEMORY"]; ok {
+					t.Errorf("expected no memory to be passed, got %q", args.Env["DOKKU_ARTEMIS_MEMORY"])
+				}
+			}
+		})
+	}
+}
+
 // A moved volume is mounted at its new path and every path the definition
 // names for it follows, so redis reads its own config and writes its dump
 // where the data is mounted rather than into the container.

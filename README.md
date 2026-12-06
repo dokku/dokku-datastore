@@ -409,6 +409,25 @@ Config options are settings kafka is started with, named the way its image names
 dokku kafka:create lollipop --config-options "KAFKA_LOG_RETENTION_HOURS=24"
 ```
 
+## Artemis
+
+Artemis, the message broker that was ActiveMQ Artemis, is a datastore of its own. A linked app is given an `artemis://` url with its credentials in `ARTEMIS_URL`, on the port that speaks every protocol the broker does: core, amqp 1.0, openwire, stomp and mqtt. Amqp, stomp and mqtt are also served on ports of their own, and the web console on port 8161. Apps make their own addresses and queues, and a service holds users beside its own.
+
+```shell
+dokku artemis:create lollipop
+dokku artemis:link lollipop playground
+```
+
+Every service is created with a self-signed certificate, and serves every protocol over tls on port 61617 and the web console over https on port 8443, beside the plain ports. `certificate` prints the certificate, and one of your own is written over `certs/server.crt` and `certs/server.key` as root and served once the service is restarted.
+
+There is no export or import, since artemis holds messages rather than data and only ships a tool to export them from a stopped broker, so a service cannot be cloned or backed up either. A reset deletes every address an app made, with its queues and their messages, and empties the ones the broker's configuration declares, such as `DLQ` and `ExpiryQueue`.
+
+The broker instance is kept in the service's data directory, with its settings in `etc/broker.xml` and `etc/broker.properties` there. Config options are options for the broker's jvm, given after the ones the service is started with. When a service moves to a new release of artemis, the instance is upgraded the way artemis upgrades one, which writes `bin/artemis`, `etc/artemis.profile`, `etc/artemis-utility.profile` and `etc/bootstrap.xml` over and keeps the ones it replaced in an `old-config-bkp` directory beside them.
+
+```shell
+dokku artemis:create lollipop --config-options "-XX:+UseZGC"
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -548,7 +567,7 @@ dokku redis:set --allow-restart lollipop memory 512
 
 ## Datastore memory
 
-The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch, opensearch and kafka heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
+The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch, opensearch, kafka and artemis heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
 
 ```shell
 dokku-datastore create memcached lollipop --service-memory 256
@@ -556,7 +575,7 @@ dokku-datastore create memcached lollipop --service-memory 256
 # redis and valkey take the new maxmemory while they run, with no restart
 dokku redis:set lollipop service-memory 512
 
-# memcached, elasticsearch, opensearch and kafka read it when they start, so the container is built again
+# memcached, elasticsearch, opensearch, kafka and artemis read it when they start, so the container is built again
 dokku memcached:set --allow-restart lollipop service-memory 512
 ```
 
@@ -861,6 +880,7 @@ How the data is deleted is up to each datastore:
 - elasticsearch deletes every data stream and index whose name does not start with `.`. Those are the ones elasticsearch keeps for itself. Templates, ingest pipelines and lifecycle policies are kept.
 - opensearch does the same, and also leaves the `top_queries-` and `security-auditlog-` indices the server writes.
 - kafka deletes every topic except the ones it keeps for itself. The users are kept.
+- artemis deletes every address an app made, with its queues and their messages, and empties the ones its configuration declares, such as `DLQ` and `ExpiryQueue`. The users are kept.
 - meilisearch deletes every index, and typesense deletes every collection and alias. Both keep their api keys.
 - rabbitmq deletes every vhost, which takes their queues and messages with them, and creates the service's vhost again. The accounts are kept.
 - rethinkdb drops every table in every database but its own.
@@ -1153,7 +1173,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch and kafka change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka and artemis change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 
@@ -1546,13 +1566,13 @@ dokku postgres:info lollipop --users
 
 `create-user` generates a password the way `create` does when none is given, and one of your own may follow the user name. `set-user-password` gives a user a new one, generated the same way when none is given, and rewrites the url of every app linked as that user, restarting it unless `--no-restart` is given. The apps linked as any other user hold nothing the change touches and are left alone, and the same is true of the password of the user the service was created with, which is still changed with `set lollipop password`. `destroy-database` and `destroy-user` remove what was made, asking first unless `--force` is given, and refuse while an app is linked to it. The database and user a service was created with are only removed with the service. A name may only contain lowercase letters, digits and `_`, start with a letter or `_`, and be at most 32 characters long, and the names a datastore keeps for itself are refused.
 
-Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
+Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
 
 | datastore                                   | databases                                  | users |
 | ------------------------------------------- | ------------------------------------------ | ----- |
 | clickhouse, couchdb, mariadb, mongo, mysql  | made with `create-database`                | yes   |
 | omnisci, postgres and every postgres flavor | made with `create-database`                | yes   |
-| kafka, opensearch                           | none                                       | yes   |
+| artemis, kafka, opensearch                  | none                                       | yes   |
 | rabbitmq                                    | vhosts, made with `create-database`        | yes   |
 | redis, valkey                               | their sixteen, numbered from 0             | yes   |
 | rethinkdb, solr                             | made with `create-database`, cores on solr | no    |

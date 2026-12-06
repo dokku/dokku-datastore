@@ -639,6 +639,16 @@ skip_unless_log_is_capped() {
     assert_success
     assert_line "KAFKA_HEAP_OPTS=-Xms512m -Xmx512m"
     ;;
+  # the start script makes the heap from it, which reaches the broker's jvm last
+  # so that it wins over the instance's own profile
+  artemis)
+    run container_inspect "$(service_container)" '{{ range .Config.Env }}{{ println . }}{{ end }}'
+    assert_success
+    assert_line "DOKKU_ARTEMIS_SERVICE_MEMORY=512"
+    run docker container exec "$(service_container)" sh -c 'tr "\0" " " </proc/1/cmdline'
+    assert_success
+    assert_output --partial -- "-Xms512m -Xmx512m"
+    ;;
   *)
     fail "nothing says where $PLUGIN's service memory reaches its container"
     ;;

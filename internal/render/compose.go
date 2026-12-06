@@ -32,9 +32,13 @@ type composeService struct {
 	ContainerName string `yaml:"container_name"`
 	Hostname      string `yaml:"hostname"`
 
-	Image   string   `yaml:"image"`
-	Command []string `yaml:"command,omitempty"`
-	Restart string   `yaml:"restart"`
+	Image string `yaml:"image"`
+
+	// Entrypoint is left out to keep the image's own, and an empty one clears
+	// it, which compose takes the way docker's --entrypoint= does
+	Entrypoint *string  `yaml:"entrypoint,omitempty"`
+	Command    []string `yaml:"command,omitempty"`
+	Restart    string   `yaml:"restart"`
 
 	// Labels are dokku's and the service's, not the definition's: a definition
 	// setting one is a load error.
@@ -153,6 +157,7 @@ func Compose(input Input) ([]byte, error) {
 		ContainerName: arguments.ContainerName,
 		Hostname:      arguments.ContainerName,
 		Image:         arguments.TaggedImage,
+		Entrypoint:    arguments.Entrypoint,
 		Command:       append(append([]string{}, arguments.Command...), arguments.ConfigOptions...),
 		Restart:       RestartPolicy(arguments.RestartPolicy),
 		Labels:        labels(arguments.CommandPrefix, arguments.Labels),

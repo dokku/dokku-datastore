@@ -862,6 +862,9 @@ func templateBodies(definition Definition, withUpgrade bool) []string {
 // skip names, as allCommands addresses them.
 func templateBodiesExcept(definition Definition, skip func(name string) bool) []string {
 	bodies := []string{definition.Service.Image, definition.Service.WorkingDir, definition.Dokku.DSN}
+	if entrypoint := definition.Service.Entrypoint; entrypoint != nil {
+		bodies = append(bodies, *entrypoint)
+	}
 	if users := definition.Dokku.Users; users != nil {
 		bodies = append(bodies, users.Default)
 	}

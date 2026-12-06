@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# dokku-artemis-users manages the accounts of an artemis service, beside it in
+# its network namespace.
+#
+# Usage: dokku-artemis-users <create|destroy|change> <user>
+#
+# Artemis keeps its accounts in a file it reloads when it changes, and is told of
+# each one through the broker rather than by writing to that file, so the
+# broker is the one that hashes the password. A user made here is given the
+# dokku_users role, which can use every address and queue and cannot manage the
+# server or its accounts. The service's own account is the one that asks.
+#
+# The service's account is ARTEMIS_USER and ARTEMIS_PASSWORD, its instance
+# ARTEMIS_INSTANCE, and the password being given NEW_PASSWORD. The cli takes
+# passwords on its command line alone. Only an instance's own cli manages users,
+# so it is the service's that is run.
+set -eo pipefail
+
+ROLE="dokku_users"
+
+# the cli's own default heap is more than a command needs, and is taken from the
+# same memory as the broker
+export JAVA_ARGS="-Xms32m -Xmx128m"
+
+# its warnings about the jvm are printed on every run, so it is only heard from
+# when it fails. A user command the broker refuses, such as one adding a user
+# that exists, still exits zero, and says why in place of its success
+artemis() {
+  declare output
+  if output="$("$ARTEMIS_INSTANCE/bin/artemis" user "$@" --url tcp://127.0.0.1:61616 \
+    --user "$ARTEMIS_USER" --password "$ARTEMIS_PASSWORD" --silent 2>&1)" &&
+    grep -q " successfully\.$" <<<"$output"; then
+    return
+  fi
+
+  grep -v -e "^WARNING" -e "^Connection brokerURL" -e "^$" -e "^[[:space:]]*at " <<<"$output" >&2
+  exit 1
+}
+
+main() {
+  declare action="$1" user="$2"
+  if [[ -z "$user" ]]; then
+    echo "usage: $0 <create|destroy|change> <user>" >&2
+    exit 1
+  fi
+
+  case "$action" in
+  create)
+    artemis add --user-command-user "$user" --user-command-password "$NEW_PASSWORD" --role "$ROLE"
+    ;;
+  destroy)
+    artemis rm --user-command-user "$user"
+    ;;
+  change)
+    artemis reset --user-command-user "$user" --user-command-password "$NEW_PASSWORD"
+    ;;
+  *)
+    echo "unknown action $action" >&2
+    exit 1
+    ;;
+  esac
+}
+
+main "$@"

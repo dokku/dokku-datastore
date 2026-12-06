@@ -6,6 +6,11 @@ updates:
   # completeness of this list is a test rather than a convention: a definition
   # missing from here is one nothing watches.
   - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/artemis"
+    schedule:
+      interval: "daily"
+
+  - package-ecosystem: "docker"
     directory: "/internal/registry/definitions/clickhouse"
     schedule:
       interval: "daily"
