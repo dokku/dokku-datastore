@@ -848,10 +848,10 @@ func TestUDPPorts(t *testing.T) {
 		properties ServiceStruct
 		expected   string
 	}{
-		{name: "none", properties: ServiceStruct{Ports: []int{5432}, Protocols: []string{"tcp"}}, expected: ""},
-		{name: "one among tcp ports", properties: ServiceStruct{Ports: []int{8125, 8126, 80}, Protocols: []string{"udp", "tcp", "tcp"}}, expected: "8125"},
-		{name: "several", properties: ServiceStruct{Ports: []int{53, 80, 123}, Protocols: []string{"udp", "tcp", "udp"}}, expected: "53,123"},
-		{name: "no protocols", properties: ServiceStruct{Ports: []int{5432}}, expected: ""},
+		{name: "none", properties: ServiceStruct{PublishedPorts: []int{5432}, Protocols: []string{"tcp"}}, expected: ""},
+		{name: "one among tcp ports", properties: ServiceStruct{PublishedPorts: []int{8125, 8126, 80}, Protocols: []string{"udp", "tcp", "tcp"}}, expected: "8125"},
+		{name: "several", properties: ServiceStruct{PublishedPorts: []int{53, 80, 123}, Protocols: []string{"udp", "tcp", "udp"}}, expected: "53,123"},
+		{name: "no protocols", properties: ServiceStruct{PublishedPorts: []int{5432}}, expected: ""},
 	}
 
 	for _, test := range tests {

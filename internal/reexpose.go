@@ -58,12 +58,15 @@ func ReexposeService(ctx context.Context, input ReexposeServiceInput) error {
 		return err
 	}
 
+	WarnWithoutExposedHost(input.Datastore, input.ServiceName, input.Logger)
+
 	hostPorts := service.ExposedHostPorts(input.Datastore, input.ServiceName)
 	publish := service.ServicePublishState(ctx, input.Datastore, input.ServiceName, hostPorts)
 	if publish.Running && publish.Differs {
 		if err := ConfirmRecreate(ConfirmRecreateInput{
 			ServiceName: input.ServiceName,
 			Logger:      input.Logger,
+			Reason:      publish.Reason,
 			Force:       input.Force,
 			Ask:         input.Ask,
 		}); err != nil {
@@ -74,6 +77,7 @@ func ReexposeService(ctx context.Context, input ReexposeServiceInput) error {
 			Datastore:   input.Datastore,
 			ServiceName: input.ServiceName,
 			Logger:      input.Logger,
+			Reason:      publish.Reason,
 		})
 	}
 

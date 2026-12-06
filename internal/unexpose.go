@@ -41,6 +41,7 @@ func UnexposeService(ctx context.Context, input UnexposeServiceInput) error {
 		if err := ConfirmRecreate(ConfirmRecreateInput{
 			ServiceName: input.ServiceName,
 			Logger:      input.Logger,
+			Reason:      publish.Reason,
 			Force:       input.Force,
 			Ask:         input.Ask,
 		}); err != nil {
@@ -67,6 +68,7 @@ func UnexposeService(ctx context.Context, input UnexposeServiceInput) error {
 			Datastore:   input.Datastore,
 			ServiceName: input.ServiceName,
 			Logger:      input.Logger,
+			Reason:      publish.Reason,
 		})
 	}
 

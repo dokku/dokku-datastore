@@ -826,12 +826,9 @@ func Start(ctx context.Context, input StartInput) error {
 		// service was exposed, unexposed or moved between expose modes is only
 		// brought in line by making it again. It is down already, so that costs
 		// the service nothing a start was not going to
-		publishes := !publishedPortsDiffer(
-			ContainerPublishedPorts(containerID),
-			DirectPublishSpecs(input.Datastore, input.ServiceName, ExposedHostPorts(input.Datastore, input.ServiceName)),
-		)
+		differs, _ := ExposureDiffers(input.Datastore, input.ServiceName, containerID, ExposedHostPorts(input.Datastore, input.ServiceName))
 
-		if publishes && (!recorded.Complete() || recorded.Tagged() == running) {
+		if !differs && (!recorded.Complete() || recorded.Tagged() == running) {
 			if err := backend.Start(ctx, containerID); err != nil {
 				return fmt.Errorf("failed to start container: %w", err)
 			}

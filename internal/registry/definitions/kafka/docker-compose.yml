@@ -1,0 +1,197 @@
+---
+services:
+  kafka:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # makes the service's account the first time there is no data, then hands
+    # over to the image. Config options are settings for the image to start
+    # kafka with, such as KAFKA_LOG_RETENTION_HOURS=24
+    command: ["dokku-kafka-start"]
+
+    environment:
+      DOKKU_KAFKA_USER: "{{ .ServiceName }}"
+      DOKKU_KAFKA_PASSWORD: "{{ .Secret.password }}"
+
+      # a server of one, which is its own controller
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_NODE_ID: "1"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@127.0.0.1:9093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
+
+      KAFKA_LOG_DIRS: "{{ .Target.data }}"
+
+      # kafka answers a client with the address to come back to, and picks it by
+      # the port the client connected to. A linked app comes in on one and a
+      # client of an exposed service on the other, so that each is given an
+      # address it can reach. The two on the loopback interface are for the
+      # server itself and the commands that run beside it.
+      KAFKA_LISTENERS: "LINKED://:9092,EXPOSED://:9094,LOCAL://127.0.0.1:9095,CONTROLLER://127.0.0.1:9093"
+      KAFKA_ADVERTISED_LISTENERS: "LINKED://{{ .Host }}:{{ .Port.native }},LOCAL://127.0.0.1:9095{{ if .ExposedAddress }},EXPOSED://{{ .ExposedAddress }}{{ end }}"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "LINKED:SASL_PLAINTEXT,EXPOSED:SASL_PLAINTEXT,LOCAL:PLAINTEXT,CONTROLLER:PLAINTEXT"
+      KAFKA_INTER_BROKER_LISTENER_NAME: LOCAL
+
+      # the accounts are kept by kafka itself, so each listener only says how a
+      # client logs in. A client on the loopback interface has no account, and
+      # is who the commands run as
+      KAFKA_SASL_ENABLED_MECHANISMS: SCRAM-SHA-512
+      KAFKA_LISTENER_NAME_LINKED_SCRAM___SHA___512_SASL_JAAS_CONFIG: "org.apache.kafka.common.security.scram.ScramLoginModule required;"
+      KAFKA_LISTENER_NAME_EXPOSED_SCRAM___SHA___512_SASL_JAAS_CONFIG: "org.apache.kafka.common.security.scram.ScramLoginModule required;"
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: "User:{{ .ServiceName }};User:ANONYMOUS"
+
+      # the heap is the service memory when the service has one, and otherwise
+      # half the memory limit. With neither it is held to 512m
+      KAFKA_HEAP_OPTS: "{{ if .ServiceMemory }}-Xms{{ .ServiceMemory }}m -Xmx{{ .ServiceMemory }}m{{ else if .Memory }}-XX:InitialRAMPercentage=50 -XX:MaxRAMPercentage=50{{ else }}-Xms512m -Xmx512m{{ end }}"
+
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /var/lib/kafka/data
+      # a server.properties or log4j2.yaml written here replaces the image's
+      - type: bind
+        source: "{{ .HostRoot }}/config"
+        target: /mnt/shared/config
+      - type: bind
+        source: "{{ .HostRoot }}/secrets"
+        target: /etc/kafka/secrets
+      # kafka's own client, which the pre create hook copies out of the image
+      # for the dump commands to use
+      - type: bind
+        source: "{{ .HostRoot }}/tools"
+        target: /opt/dokku-kafka/tools
+
+    ports:
+      - name: native
+        target: 9092
+        primary: true
+        x-exposed-target: 9094
+
+x-dokku:
+  plugin: kafka
+  title: Kafka
+  scheme: kafka
+  alias: KAFKA
+
+  dsn: "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}"
+  wait: native
+
+  # kafka starts in a few seconds, and takes longer to read back a lot of data
+  wait_timeout: 60
+
+  # the heap is fixed when the jvm starts, so there is no change to declare and
+  # a new size waits for the container to be made again
+  service_memory: {}
+
+  # a user can use every topic and consumer group, and cannot manage the server
+  # or its accounts. There are no databases to make: an app makes its own topics.
+  # Each runs beside the service in its own image, so that a service made before
+  # a release changed the script is still managed with the new one
+  users:
+    default: "{{ .ServiceName }}"
+    secret: password
+    create:
+      mode: sidecar
+      exec: ["dokku-kafka-users", "create", "{{ .Args.user }}"]
+      env:
+        NEW_PASSWORD: "{{ .NewSecret }}"
+    destroy:
+      mode: sidecar
+      exec: ["dokku-kafka-users", "destroy", "{{ .Args.user }}"]
+    change:
+      mode: sidecar
+      exec: ["dokku-kafka-users", "change", "{{ .Args.user }}"]
+      env:
+        NEW_PASSWORD: "{{ .NewSecret }}"
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 32
+      env: SERVICE_PASSWORD
+
+      # only read from the environment when the account is made, so kafka is
+      # told the new one while it runs
+      change:
+        mode: sidecar
+        exec: ["dokku-kafka-users", "change", "{{ .ServiceName }}"]
+        env:
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    pre_create:
+      user: "0"
+      entrypoint: ""
+      volumes:
+        - type: bind
+          source: "{{ .HostRoot }}/data"
+          target: /seed-data
+        - type: bind
+          source: "{{ .HostRoot }}/tools"
+          target: /seed-tools
+      exec:
+        - bash
+        - -c
+        - |
+          set -eo pipefail
+
+          # replaced rather than added to, since an upgrade would otherwise leave
+          # the last image's client beside this one's
+          rm -f /seed-tools/*.jar
+          cp /opt/kafka/libs/{kafka-clients,lz4-java,slf4j-api,snappy-java,zstd-jni}-*.jar /seed-tools/
+
+          # the user the image runs as
+          chown -R "1000:$(stat -c %g /seed-data)" /seed-data
+
+  # no connect: kafka's image ships tools to manage it and no client to connect
+  # with
+  commands:
+    # each runs beside the service in an image with a java compiler, which
+    # kafka's own does not have. The service's volumes hold kafka's client
+    export:
+      mode: sidecar
+      image: eclipse-temurin:25.0.5.1_2-jdk
+      exec: ["java", "-cp", "{{ .Target.tools }}/*", "/usr/local/bin/dokku-kafka-data.java", "export"]
+
+    import:
+      mode: sidecar
+      image: eclipse-temurin:25.0.5.1_2-jdk
+      stdin: true
+      exec: ["java", "-cp", "{{ .Target.tools }}/*", "/usr/local/bin/dokku-kafka-data.java", "import"]
+
+    reset:
+      mode: sidecar
+      image: eclipse-temurin:25.0.5.1_2-jdk
+      exec: ["java", "-cp", "{{ .Target.tools }}/*", "/usr/local/bin/dokku-kafka-data.java", "reset"]
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Connecting a client
+      body: |
+        most {{.Title}} clients do not read their settings from a url, so an app takes the host, user and password out of it.
+        the client is also told to log in with the 'SCRAM-SHA-512' mechanism over 'SASL_PLAINTEXT'.
+        connections are not encrypted.
+
+    - title: Connecting from outside the host
+      body: |
+        {{.Title}} tells each client which address to come back to, so an exposed service has to know the host that clients reach it on.
+        that is the 'expose-host' property, or the first global domain without one.
+        the service is stopped and started whenever it is exposed, unexposed or exposed on another host:
+        dokku {{.Command "set"}} lollipop expose-host kafka.example.com
+        dokku {{.Command "expose"}} lollipop
+        dokku {{.Command "info"}} lollipop --exposed-dsn
+
+    - title: What an export holds
+      body: |
+        an export holds every topic with its settings and messages, and how far each consumer group has read.
+        users are left out, and so is anything the server keeps for itself.
+        an import replaces every topic in the service.
+        stop the apps using the service before an import, which is refused while a consumer group is connected.
+        it keeps a copy of the data while it runs, and puts that back if the import fails, so the host needs room for both.
+        dokku {{.Command "export"}} lollipop > data.dump
+        dokku {{.Command "import"}} lollipop < data.dump

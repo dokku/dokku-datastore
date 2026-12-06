@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# dokku-kafka-users manages the accounts of a kafka service.
+#
+# Called as:
+#   create <user>     makes a user that can use every topic and consumer group
+#   change <user>     gives an account the password in NEW_PASSWORD
+#   destroy <user>    locks a user out, for good
+#
+# It runs beside the service and reaches it on the loopback interface, which
+# takes no password. The new one is read from a file rather than passed as an
+# argument, so it stays out of the process table.
+set -eo pipefail
+
+KAFKA_BIN="/opt/kafka/bin"
+SERVER="127.0.0.1:9095"
+MECHANISM="SCRAM-SHA-512"
+
+# the service's own heap is far more than a tool needs
+export KAFKA_HEAP_OPTS="-Xmx128m"
+
+# quietly runs a command, and only prints what it said when it fails
+quietly() {
+  declare output
+  if ! output="$("$@" 2>&1)"; then
+    echo "$output" >&2
+    return 1
+  fi
+}
+
+set_password() {
+  declare user="$1" config
+  config="$(mktemp)"
+  printf '%s=password=%s\n' "$MECHANISM" "$NEW_PASSWORD" >"$config"
+  quietly "$KAFKA_BIN/kafka-configs.sh" --bootstrap-server "$SERVER" --alter \
+    --entity-type users --entity-name "$user" --add-config-file "$config"
+}
+
+main() {
+  declare action="$1" user="$2"
+  if [[ -z "$user" ]]; then
+    echo "a user is required" >&2
+    exit 1
+  fi
+
+  case "$action" in
+  create)
+    # allowed before it can log in, so that it never can without being able to
+    # do anything
+    quietly "$KAFKA_BIN/kafka-acls.sh" --bootstrap-server "$SERVER" --add \
+      --allow-principal "User:$user" --operation All --topic '*' --group '*' --transactional-id '*'
+    set_password "$user"
+    ;;
+  change)
+    set_password "$user"
+    ;;
+  destroy)
+    # given a password nobody has rather than deleted. Kafka 4.4.0 can forget
+    # every account when it next starts if its log holds the deletion of one
+    NEW_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    set_password "$user"
+    quietly "$KAFKA_BIN/kafka-acls.sh" --bootstrap-server "$SERVER" --remove --force \
+      --allow-principal "User:$user" --operation All --topic '*' --group '*' --transactional-id '*'
+    ;;
+  *)
+    echo "unknown action $action" >&2
+    exit 1
+    ;;
+  esac
+}
+
+main "$@"

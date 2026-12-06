@@ -186,6 +186,24 @@ type Port struct {
 	// Primary marks the port the dsn and the readiness probe use when neither
 	// names one. It replaces ServiceStruct.WaitPort and Ports[0].
 	Primary bool `yaml:"primary"`
+
+	// ExposedTarget is the port inside the container an exposed service is
+	// reached on instead of the target, for a datastore that tells its clients
+	// which address to come back to, and so has to tell a linked app and a
+	// client off the host apart by the port each connected to. Zero for every
+	// other port. The service's container is made again whenever the address it
+	// is exposed on changes, since that is read when it starts.
+	ExposedTarget int `yaml:"x-exposed-target"`
+}
+
+// PublishedTarget is the port inside the container an exposed service forwards
+// the port's host port to.
+func (p Port) PublishedTarget() int {
+	if p.ExposedTarget != 0 {
+		return p.ExposedTarget
+	}
+
+	return p.Target
 }
 
 // Healthcheck is the compose healthcheck.
@@ -721,6 +739,18 @@ func (d Definition) ServicesDirectory() string {
 func (d Definition) PortFor(name string) (Port, bool) {
 	for _, port := range d.Service.Ports {
 		if port.Name == name {
+			return port, true
+		}
+	}
+
+	return Port{}, false
+}
+
+// AdvertisedPort is the port whose clients are told which address to come back
+// to, and whether the definition has one.
+func (d Definition) AdvertisedPort() (Port, bool) {
+	for _, port := range d.Service.Ports {
+		if port.ExposedTarget != 0 {
 			return port, true
 		}
 	}

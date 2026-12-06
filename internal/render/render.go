@@ -103,6 +103,7 @@ func ContainerArgs(input Input) (ContainerArgsInput, error) {
 		LogOptions:     input.Scope.LogOptions,
 		Memory:         MemoryLimit(input.Scope.Memory),
 		NetworkAlias:   input.Scope.Host,
+		ExposedAddress: input.Scope.ExposedAddress,
 		Publish:        input.Scope.Publish,
 		RestartPolicy:  input.Scope.RestartPolicy,
 		ShmSize:        input.Scope.ShmSize,

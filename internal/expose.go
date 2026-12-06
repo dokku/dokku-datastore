@@ -120,6 +120,8 @@ func ExposeService(ctx context.Context, input ExposeServiceInput) error {
 		}
 	}
 
+	WarnWithoutExposedHost(input.Datastore, input.ServiceName, input.Logger)
+
 	// a running container cannot be told to publish ports it was not made
 	// with, so one exposed directly is made again. Asked before the port file
 	// is written, so an answer of no leaves the service as it was
@@ -129,6 +131,7 @@ func ExposeService(ctx context.Context, input ExposeServiceInput) error {
 		if err := ConfirmRecreate(ConfirmRecreateInput{
 			ServiceName: input.ServiceName,
 			Logger:      input.Logger,
+			Reason:      publish.Reason,
 			Force:       input.Force,
 			Ask:         input.Ask,
 		}); err != nil {
@@ -152,6 +155,7 @@ func ExposeService(ctx context.Context, input ExposeServiceInput) error {
 			Datastore:   input.Datastore,
 			ServiceName: input.ServiceName,
 			Logger:      input.Logger,
+			Reason:      publish.Reason,
 		})
 	}
 

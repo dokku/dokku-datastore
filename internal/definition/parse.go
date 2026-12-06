@@ -192,6 +192,26 @@ func validate(input ParseInput, serviceKey string, service composeService, defin
 		}
 	}
 
+	// an exposed service is reached on this port rather than on the target, so
+	// another port already listening there would be taken for it
+	advertised := 0
+	for _, port := range definition.Service.Ports {
+		if port.ExposedTarget == 0 {
+			continue
+		}
+
+		advertised++
+		for _, other := range definition.Service.Ports {
+			if other.Target == port.ExposedTarget {
+				return fail("port %q has x-exposed-target %d, which port %q already listens on", port.Name, port.ExposedTarget, other.Name)
+			}
+		}
+	}
+
+	if advertised > 1 {
+		return fail("only one port may have an x-exposed-target, got %d", advertised)
+	}
+
 	// readiness is a tcp connect, so a datastore whose readiness would land on
 	// a udp port has no way to be waited for. Graphite has a udp primary and
 	// names a tcp port to wait on instead, which is the shape this allows.

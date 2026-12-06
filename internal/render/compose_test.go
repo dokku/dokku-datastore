@@ -120,6 +120,40 @@ func TestComposePublishesWhatTheArgvPublishes(t *testing.T) {
 	}
 }
 
+// The address a service tells clients off the host to reach it at is on its
+// container either way, and a service that tells them none carries no label.
+func TestTheExposedAddressIsOnTheContainer(t *testing.T) {
+	for _, address := range []string{"", "kafka.example.com:1234"} {
+		input := redisInput(t)
+		input.Scope.ExposedAddress = address
+
+		arguments, err := ContainerArgs(input)
+		if err != nil {
+			t.Fatalf("unable to resolve: %s", err)
+		}
+
+		rendered, err := Compose(input)
+		if err != nil {
+			t.Fatalf("unable to render: %s", err)
+		}
+
+		var file composeFile
+		if err := yaml.Unmarshal(rendered, &file); err != nil {
+			t.Fatalf("unable to parse the rendered file: %s", err)
+		}
+
+		label, ok := file.Services["redis"].Labels[ExposedAddressLabel]
+		if label != address || ok != (address != "") {
+			t.Errorf("expected the compose file to carry the address %q, got %q", address, label)
+		}
+
+		args := strings.Join(DockerCreateArgs(arguments), " ")
+		if strings.Contains(args, "--label="+ExposedAddressLabel+"="+address) != (address != "") {
+			t.Errorf("expected the argv to carry the address %q, got %s", address, args)
+		}
+	}
+}
+
 func TestComposeJoinsANamedNetwork(t *testing.T) {
 	input := redisInput(t)
 	input.Scope.InitialNetwork = "custom-network"
