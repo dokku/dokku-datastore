@@ -9,7 +9,7 @@ require (
 	github.com/dokku/docker-port-forward v0.7.0
 	github.com/dokku/dokku/plugins/common v0.0.0-20261102053158-1910c3fb682a
 	github.com/dokku/dokku/plugins/docker-options v0.0.0-20261102053158-1910c3fb682a
-	github.com/josegonzalez/cli-skeleton v0.27.0
+	github.com/josegonzalez/cli-skeleton v0.27.1
 	github.com/mitchellh/cli v1.1.5
 	github.com/posener/complete v1.2.3
 	github.com/robfig/cron/v3 v3.0.1
