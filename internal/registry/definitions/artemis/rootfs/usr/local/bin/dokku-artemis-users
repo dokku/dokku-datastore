@@ -37,6 +37,25 @@ artemis() {
   exit 1
 }
 
+# the broker remembers the logins that succeeded lately, and would take a
+# password that was changed, or that of a user that was destroyed, for seconds
+# afterwards. It is told to forget them through its management address, as the
+# service's account with the password that account has now. Sessions that are
+# open are kept, and the next check of one logs in again with what it was given
+forget_logins() {
+  declare password="$1" output
+  if output="$("$ARTEMIS_INSTANCE/bin/artemis" producer --protocol core \
+    --destination queue://activemq.management --message-count 1 --message "[]" \
+    --properties '[{"type":"string","key":"_AMQ_ResourceName","value":"broker"},{"type":"string","key":"_AMQ_OperationName","value":"clearAuthenticationCache"}]' \
+    --url tcp://127.0.0.1:61616 --user "$ARTEMIS_USER" --password "$password" --silent 2>&1)" &&
+    grep -q "Produced: 1 messages" <<<"$output"; then
+    return
+  fi
+
+  grep -v -e "^WARNING" -e "^Connection brokerURL" -e "^$" -e "^[[:space:]]*at " <<<"$output" >&2
+  exit 1
+}
+
 main() {
   declare action="$1" user="$2"
   if [[ -z "$user" ]]; then
@@ -50,9 +69,15 @@ main() {
     ;;
   destroy)
     artemis rm --user-command-user "$user"
+    forget_logins "$ARTEMIS_PASSWORD"
     ;;
   change)
     artemis reset --user-command-user "$user" --user-command-password "$NEW_PASSWORD"
+    if [[ "$user" == "$ARTEMIS_USER" ]]; then
+      forget_logins "$NEW_PASSWORD"
+    else
+      forget_logins "$ARTEMIS_PASSWORD"
+    fi
     ;;
   *)
     echo "unknown action $action" >&2
