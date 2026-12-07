@@ -120,6 +120,12 @@ logs_in() {
         exec /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$3" --command-config /tmp/client --list
       ' _ "$SERVICE" "$password" "dokku-kafka-$SERVICE:9092" >/dev/null
     ;;
+  # listing the queues is managing the server, which only the service's own
+  # account may do, so a yes here is also the account keeping what it may do
+  artemis:password)
+    docker container exec --env "JAVA_ARGS=-Xmx128m" "$container" \
+      ./bin/artemis queue stat --user "$SERVICE" --password "$password" --silent >/dev/null 2>&1
+    ;;
   meilisearch:password)
     [[ "$(http_status_with -H "Authorization: Bearer $password" http://127.0.0.1:7700/keys)" == 200 ]]
     ;;

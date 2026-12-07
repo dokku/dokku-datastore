@@ -19,7 +19,9 @@ normalise() {
   declare container="$1" name="$2"
   docker container inspect "$container" | jq -S --arg name "$name" '.[0] | {
     Cmd: .Config.Cmd,
-    Entrypoint: .Config.Entrypoint,
+    # a cleared entrypoint is null from the docker cli and empty from compose,
+    # and either way no entrypoint at all: one kept from the image is its own
+    Entrypoint: (.Config.Entrypoint // []),
     Env: (.Config.Env | sort),
     Image: .Config.Image,
     User: .Config.User,

@@ -2744,6 +2744,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 
 	postgres := []string{"data", "certs"}
 	expected := map[string][]string{
+		"artemis":                   {"data", "config", "certs"},
 		"clickhouse":                {"config", "data"},
 		"couchdb":                   {"config", "data"},
 		"elasticsearch-7":           {"config", "data"},
@@ -3207,9 +3208,9 @@ func TestServiceMemoryIsDeclaredWhereItIsRead(t *testing.T) {
 
 // Memcached's cache is held to the 64 megabytes the bash plugin gave it, now as
 // a value a new service records rather than one its container limit stood in
-// for. Redis, valkey, elasticsearch, opensearch and kafka keep their own behaviour
-// until they are given one, and only redis and valkey are told a new value while they
-// run.
+// for. Redis, valkey, elasticsearch, opensearch, kafka and artemis keep their own
+// behaviour until they are given one, and only redis and valkey are told a new value
+// while they run.
 func TestServiceMemoryDefaults(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3230,6 +3231,7 @@ func TestServiceMemoryDefaults(t *testing.T) {
 		{name: "opensearch-2", defaultMB: 0, changeable: false},
 		{name: "opensearch-3", defaultMB: 0, changeable: false},
 		{name: "kafka", defaultMB: 0, changeable: false},
+		{name: "artemis", defaultMB: 0, changeable: false},
 	}
 
 	for _, test := range tests {
@@ -3258,7 +3260,7 @@ func TestServiceMemoryDefaults(t *testing.T) {
 // decision, so it is pinned here rather than left to whichever definitions
 // happen to declare it. Redis and valkey have a fixed set of databases rather
 // than ones they make, solr and rethinkdb have databases but no users to give them
-// to, and opensearch and kafka have users but no databases.
+// to, and opensearch, kafka and artemis have users but no databases.
 func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3270,6 +3272,7 @@ func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 		fixed int
 		users bool
 	}{
+		"artemis":    {users: true},
 		"clickhouse": {makes: true, users: true},
 		"couchdb":    {makes: true, users: true},
 		"kafka":      {users: true},

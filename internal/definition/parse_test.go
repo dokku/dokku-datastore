@@ -195,6 +195,12 @@ func TestParseRejects(t *testing.T) {
 			expected: `names the target of the volume "logs", which is not declared`,
 		},
 		{
+			// templated like the command it runs
+			name:     "an entrypoint naming the target of a volume that does not exist",
+			compose:  strings.Replace(validCompose, "    command:", "    entrypoint: \"{{ .Target.logs }}/start\"\n    command:", 1),
+			expected: `names the target of the volume "logs", which is not declared`,
+		},
+		{
 			name:     "an env naming the target of a volume that does not exist, through index",
 			compose:  validCompose + "\n  commands:\n    export:\n      exec: [thing-dump]\n      env:\n        DUMP: '{{ index .Target \"data/dump\" }}'\n",
 			expected: `names the target of the volume "data/dump", which is not declared`,

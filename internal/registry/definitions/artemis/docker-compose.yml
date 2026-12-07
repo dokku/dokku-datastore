@@ -1,0 +1,272 @@
+---
+services:
+  artemis:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # the image's entrypoint makes a broker instance where the container starts
+    # and runs whatever it is handed as a command of that instance, so it is
+    # cleared and the start script does both itself. Config options are
+    # options for the broker's jvm, such as -XX:+UseZGC
+    entrypoint: ""
+    command: ["dokku-artemis-start"]
+
+    # where the commands run in the container find the instance's own cli
+    working_dir: "{{ .Target.data }}"
+
+    environment:
+      # the account the instance is made with, the first time there is none.
+      # From then on it is kept in the instance's user file, and changed there
+      DOKKU_ARTEMIS_USER: "{{ .ServiceName }}"
+      DOKKU_ARTEMIS_PASSWORD: "{{ .Secret.password }}"
+
+      # the heap is the service memory when the service has one, and otherwise
+      # half the memory limit. With neither it is held to 512m
+      DOKKU_ARTEMIS_MEMORY: "{{ .Memory }}"
+      DOKKU_ARTEMIS_SERVICE_MEMORY: "{{ .ServiceMemory }}"
+
+      # where each volume is mounted, so that each follows a moved one
+      DOKKU_ARTEMIS_INSTANCE: "{{ .Target.data }}"
+      DOKKU_ARTEMIS_CONFIG: "{{ .Target.config }}"
+      DOKKU_ARTEMIS_CERTS: "{{ .Target.certs }}"
+
+    volumes:
+      # the whole broker instance: its scripts, its configuration and the
+      # journal its messages are kept in
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /var/lib/artemis-instance
+      # the settings the service is run with, read after the instance's own
+      # etc/broker.properties
+      - type: bind
+        source: "{{ .HostRoot }}/config"
+        target: /etc/dokku-artemis
+      - type: bind
+        source: "{{ .HostRoot }}/certs"
+        target: /certs
+
+    configs:
+      - source: users_properties
+        target: /etc/dokku-artemis/users.properties
+      - source: tls_properties
+        target: /etc/dokku-artemis/tls.properties
+
+    # every acceptor but hornetq's, which the instance is made without. The one
+    # on 61616 speaks every protocol, and the rest each speak their own. The tls
+    # ports come last
+    ports:
+      - name: native
+        target: 61616
+        primary: true
+      - name: amqp
+        target: 5672
+      - name: stomp
+        target: 61613
+      - name: mqtt
+        target: 1883
+      - name: console
+        target: 8161
+      - name: native_tls
+        target: 61617
+      - name: console_tls
+        target: 8443
+
+configs:
+  # both are seeded once and never rewritten, so an operator's change survives a
+  # restart or an upgrade. Settings of the operator's own go in the instance's
+  # etc/broker.xml or etc/broker.properties
+  users_properties:
+    # every user made with create-user has the dokku_users role. The service's
+    # own account has the amq role the instance gives the user it was made with,
+    # which may also manage the server
+    content: |
+      # what a user made with create-user may do on every address, which is
+      # everything but manage the server or its accounts. The file is created
+      # once and is not rewritten.
+      # https://artemis.apache.org/components/artemis/documentation/latest/security.html
+      securityRoles."#".dokku_users.send=true
+      securityRoles."#".dokku_users.consume=true
+      securityRoles."#".dokku_users.browse=true
+      securityRoles."#".dokku_users.createAddress=true
+      securityRoles."#".dokku_users.deleteAddress=true
+      securityRoles."#".dokku_users.createDurableQueue=true
+      securityRoles."#".dokku_users.deleteDurableQueue=true
+      securityRoles."#".dokku_users.createNonDurableQueue=true
+      securityRoles."#".dokku_users.deleteNonDurableQueue=true
+
+  tls_properties:
+    # the plain acceptors are kept beside this one, so a linked app keeps the
+    # dsn it was given. The start script writes the file naming the certificate
+    # and its key each time the service starts, so that it follows a moved
+    # certs volume
+    content: |
+      # tls for this service, served on its own port beside the plain ones. The
+      # file is created once and is not rewritten.
+      acceptorConfigurations.tls.factoryClassName=org.apache.activemq.artemis.core.remoting.impl.netty.NettyAcceptorFactory
+      acceptorConfigurations.tls.params.host=0.0.0.0
+      acceptorConfigurations.tls.params.port=61617
+      acceptorConfigurations.tls.params.protocols=CORE,AMQP,STOMP,MQTT,OPENWIRE
+      acceptorConfigurations.tls.params.sslEnabled=true
+      acceptorConfigurations.tls.params.keyStoreType=PEMCFG
+      acceptorConfigurations.tls.params.keyStorePath=/tmp/dokku-artemis/server.pemcfg
+
+x-dokku:
+  plugin: artemis
+  title: Artemis
+  scheme: artemis
+  alias: ARTEMIS
+
+  dsn: "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}"
+  wait: native
+
+  # a jvm, which takes longer to start than the probe's own default allows the
+  # first time, when the instance is made
+  wait_timeout: 60
+
+  # the heap is fixed when the jvm starts, so there is no change to declare and
+  # a new size waits for the container to be made again
+  service_memory: {}
+
+  # a user can use every address and queue, and cannot manage the server or its
+  # accounts. There are no databases to make: an app makes its own addresses.
+  # Each runs beside the service, so that a service made before a release
+  # changed the script is still managed with the new one
+  users:
+    default: "{{ .ServiceName }}"
+    secret: password
+    create:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-artemis-users", "create", "{{ .Args.user }}"]
+      env:
+        ARTEMIS_INSTANCE: "{{ .Target.data }}"
+        ARTEMIS_USER: "{{ .ServiceName }}"
+        ARTEMIS_PASSWORD: "{{ .Secret.password }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+    destroy:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-artemis-users", "destroy", "{{ .Args.user }}"]
+      env:
+        ARTEMIS_INSTANCE: "{{ .Target.data }}"
+        ARTEMIS_USER: "{{ .ServiceName }}"
+        ARTEMIS_PASSWORD: "{{ .Secret.password }}"
+    change:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-artemis-users", "change", "{{ .Args.user }}"]
+      env:
+        ARTEMIS_INSTANCE: "{{ .Target.data }}"
+        ARTEMIS_USER: "{{ .ServiceName }}"
+        ARTEMIS_PASSWORD: "{{ .Secret.password }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 32
+      env: SERVICE_PASSWORD
+
+      # only read from the environment when the instance is made, so the broker
+      # is told the new one while it runs, by the account with the old one
+      change:
+        mode: sidecar
+        entrypoint: ""
+        exec: ["dokku-artemis-users", "change", "{{ .ServiceName }}"]
+        env:
+          ARTEMIS_INSTANCE: "{{ .Target.data }}"
+          ARTEMIS_USER: "{{ .ServiceName }}"
+          ARTEMIS_PASSWORD: "{{ .Secret.password }}"
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    pre_create:
+      # artemis runs as 1001, and makes its instance in the data directory, so
+      # that directory is handed to it. What is inside is already its own.
+      #
+      # The certificate is made before the service runs rather than after. It is
+      # left alone once it exists, so a service keeps the identity it was
+      # created with rather than being given a new one each time its container
+      # is remade. The directory holding it stays with dokku, so destroy can
+      # still unlink what is inside it
+      user: "0"
+      entrypoint: ""
+      volumes:
+        - type: bind
+          source: "{{ .HostRoot }}/data"
+          target: /seed-data
+        - type: bind
+          source: "{{ .HostRoot }}/certs"
+          target: /certs
+      exec:
+        - sh
+        - -c
+        - >-
+          chown "1001:$(stat -c %g /seed-data)" /seed-data &&
+          (test -f /certs/server.key ||
+          openssl req -new -newkey rsa:4096 -x509 -days 365000 -nodes
+          -out /certs/server.crt -keyout /certs/server.key -batch >/dev/null 2>&1) &&
+          chown 1001:1001 /certs/server.key /certs/server.crt &&
+          chmod 600 /certs/server.key && chmod 644 /certs/server.crt
+
+  # the certificate the server was started with, so that a client off the host
+  # can verify it is talking to this service. Read from the running container
+  # rather than the host, which keeps it following a moved certs volume
+  custom_commands:
+    certificate:
+      description: print the certificate the {{.Title}} service encrypts connections with
+      documentation: |
+        print the certificate the {{.Title}} service encrypts connections with
+        > NOTE: the service must be running
+        dokku {{.Command "certificate"}} lollipop
+        save it to verify the server from a client off the host
+        dokku {{.Command "certificate"}} lollipop > server.crt
+      exec: ["cat", "{{ .Target.certs }}/server.crt"]
+
+  # no connect, export or import: artemis holds messages rather than data to
+  # dump, and the only tool it ships to export them needs the broker stopped.
+  # Clone and the backup family fall out of that.
+  commands:
+    # every address an app made, with its queues and their messages, and the
+    # messages in the ones the broker's configuration declares. Runs beside the
+    # service for the same reason the accounts are managed there
+    reset:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-artemis-reset"]
+      env:
+        ARTEMIS_INSTANCE: "{{ .Target.data }}"
+        ARTEMIS_USER: "{{ .ServiceName }}"
+        ARTEMIS_PASSWORD: "{{ .Secret.password }}"
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Connecting a client
+      body: |
+        the port in the url speaks every protocol {{.Title}} does: core, amqp 1.0, openwire, stomp and mqtt.
+        most clients do not read their settings from a url, so an app takes the host, user and password out of it.
+        an app whose client does read one can be given another scheme by setting it before the service is linked:
+        dokku config:set playground {{.Variable}}_DATABASE_SCHEME=amqp
+        amqp, stomp and mqtt are also served on ports 5672, 61613 and 1883, and the web console on port 8161, for the service's own account.
+
+    - title: Encrypting connections with TLS
+      body: |
+        every {{.Title}} service is created with a self-signed certificate, and serves every protocol over tls on port 61617 and the web console over https on port 8443.
+        the plain ports are kept beside them, so a linked app keeps the dsn it was given.
+        to check that the client is talking to this service, save its certificate and have the client verify the server with it.
+        the certificate names no host, so the client verifies it against the certificate rather than against the hostname it connects to:
+        dokku {{.Command "certificate"}} lollipop > server.crt
+        to use a certificate of your own, write it and its key over the ones the service was created with as root, and restart the service.
+        writing over the files rather than replacing them keeps the owner and mode the server needs to read its key:
+            sudo sh -c 'cat server.crt > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.crt'
+            sudo sh -c 'cat server.key > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.key'
+        dokku {{.Command "restart"}} lollipop
+        the settings that turn tls on are kept in '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/config/tls.properties', which is created once and is not rewritten.
+
+    - title: Configuring the broker
+      body: |
+        the broker instance is kept in '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/data', and its settings in the 'etc/broker.xml' and 'etc/broker.properties' there.
+        config options are options for the broker's jvm, given after the ones the service is started with:
+        dokku {{.Command "create"}} lollipop --config-options "-XX:+UseZGC"
+        when the service moves to a new release of {{.Title}}, the instance is upgraded the way artemis upgrades one.
+        that writes 'bin/artemis', 'etc/artemis.profile', 'etc/artemis-utility.profile' and 'etc/bootstrap.xml' over, and keeps the ones it replaced in an 'old-config-bkp' directory beside them.

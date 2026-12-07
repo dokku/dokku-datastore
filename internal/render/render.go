@@ -63,6 +63,18 @@ func ContainerArgs(input Input) (ContainerArgsInput, error) {
 		return ContainerArgsInput{}, err
 	}
 
+	// nil keeps the image's own, which a rendered value cannot say, so the
+	// pointer is carried through rather than an empty string
+	var entrypoint *string
+	if service.Entrypoint != nil {
+		rendered, err := definition.Render(*service.Entrypoint, input.Scope)
+		if err != nil {
+			return ContainerArgsInput{}, err
+		}
+
+		entrypoint = &rendered
+	}
+
 	// a variable that renders to nothing is left out, the way RenderAll drops
 	// an empty element. The declared environment is applied after the custom
 	// one, so passing it empty would clear a value the operator set.
@@ -94,6 +106,7 @@ func ContainerArgs(input Input) (ContainerArgsInput, error) {
 		Command:        command,
 		ConfigOptions:  input.ConfigOptions,
 		ContainerName:  input.Scope.ContainerName,
+		Entrypoint:     entrypoint,
 		Env:            environment,
 		EnvFile:        input.EnvFile,
 		IDFile:         input.IDFile,

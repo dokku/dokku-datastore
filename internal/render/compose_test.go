@@ -467,6 +467,54 @@ func TestComposeMountsAMovedVolume(t *testing.T) {
 	}
 }
 
+// An entrypoint the definition does not name is left to the image, and an empty
+// one clears the image's own, which compose takes from an empty string as docker
+// takes it from --entrypoint=. A templated one is rendered like the command.
+func TestComposeEntrypoint(t *testing.T) {
+	tests := []struct {
+		name       string
+		entrypoint *string
+		expected   any
+	}{
+		{name: "not named", entrypoint: nil, expected: nil},
+		{name: "cleared", entrypoint: new(""), expected: ""},
+		{name: "templated", entrypoint: new("{{ .Target.data }}/start"), expected: "/data/start"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := redisInput(t)
+			input.Definition.Service.Entrypoint = test.entrypoint
+
+			rendered, err := Compose(input)
+			if err != nil {
+				t.Fatalf("unable to render: %s", err)
+			}
+
+			parsed := struct {
+				Services map[string]map[string]any `yaml:"services"`
+			}{}
+			if err := yaml.Unmarshal(rendered, &parsed); err != nil {
+				t.Fatalf("unable to parse the rendered file: %s", err)
+			}
+
+			for name, service := range parsed.Services {
+				actual, ok := service["entrypoint"]
+				if test.expected == nil {
+					if ok {
+						t.Errorf("expected %s to keep the image's entrypoint, got %#v", name, actual)
+					}
+					continue
+				}
+
+				if !ok || actual != test.expected {
+					t.Errorf("expected %s to have the entrypoint %#v, got %#v", name, test.expected, actual)
+				}
+			}
+		})
+	}
+}
+
 // The labels a service was given ride along beside the plugin's own, the same
 // ones the docker path hands --label, with a dollar sign doubled for the reason
 // it is in a log option.

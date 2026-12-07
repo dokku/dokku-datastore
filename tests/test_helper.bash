@@ -465,6 +465,18 @@ amqp_greeting() {
   ' _ "$1"
 }
 
+# what a port answers an amqp 1.0 client's protocol header with, the four bytes
+# that name the protocol. A broker that takes amqp 1.0 sends a header back, so it
+# answers "AMQP" in plain text
+amqp_header() {
+  # shellcheck disable=SC2016
+  docker container exec "$(service_container "$2")" bash -c '
+    exec 3<>"/dev/tcp/127.0.0.1/$1"
+    printf "AMQP\x00\x01\x00\x00" >&3
+    timeout 5 head -c 4 <&3
+  ' _ "$1"
+}
+
 # the status an http client beside the service gets for a url. Certificates are
 # not checked here, since the one a service makes names no host: tls_handshake
 # is what verifies it

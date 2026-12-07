@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# dokku-artemis-reset deletes every message an artemis service holds, beside it
+# in its network namespace.
+#
+# Every address an app made is deleted, which takes its queues and their
+# messages with it. The addresses the broker's own configuration declares, such
+# as DLQ and ExpiryQueue, are emptied rather than deleted, since they are only
+# made again when the broker next starts. The ones the server keeps for itself
+# are left alone, and so are the accounts.
+#
+# The service's account is ARTEMIS_USER and ARTEMIS_PASSWORD, and its instance
+# ARTEMIS_INSTANCE.
+set -eo pipefail
+
+export JAVA_ARGS="-Xms32m -Xmx128m"
+
+# its warnings about the jvm are printed on every run, and a line saying where it
+# connected, so only what was asked for is printed
+artemis() {
+  declare output
+  if ! output="$("$ARTEMIS_INSTANCE/bin/artemis" "$@" --url tcp://127.0.0.1:61616 \
+    --user "$ARTEMIS_USER" --password "$ARTEMIS_PASSWORD" --silent 2>&1)"; then
+    quiet <<<"$output" >&2
+    exit 1
+  fi
+  quiet <<<"$output" || true
+}
+
+quiet() {
+  grep -v -e "^WARNING" -e "^Connection brokerURL" -e "^$" -e "^[[:space:]]*at "
+}
+
+# a purge or a delete the broker refuses still exits zero, and says why in place
+# of its success. One that finds the queue or the address already gone, which an
+# app may have deleted since they were listed, has nothing left to do
+change() {
+  declare output
+  output="$(artemis "$@")"
+  if grep -q " successfully\.$" <<<"$output" || grep -q -e "AMQ229067" -e "AMQ229203" <<<"$output"; then
+    return
+  fi
+
+  echo "$output" >&2
+  exit 1
+}
+
+# the addresses broker.xml declares, which the broker makes as it starts
+declared() {
+  sed -n 's/.*<address name="\([^"]*\)".*/\1/p' "$ARTEMIS_INSTANCE/etc/broker.xml"
+}
+
+# a cell of the table, without the spaces it is padded with
+trim() {
+  declare value="$1"
+  value="${value#"${value%%[![:space:]]*}"}"
+  echo "${value%"${value##*[![:space:]]}"}"
+}
+
+# the server's own: management, notifications, and what mqtt keeps its sessions in
+internal() {
+  case "$1" in
+  activemq.* | \$sys.*) return 0 ;;
+  esac
+  return 1
+}
+
+main() {
+  declare address queue declared_addresses queues addresses
+  declared_addresses="$(declared)"
+
+  # read whole before anything is changed, so that a broker that cannot be
+  # reached fails the reset rather than leaving nothing to go through. The
+  # queues are the table queue stat prints with no column cut short, below its
+  # two header lines
+  queues="$(artemis queue stat --maxColumnSize -1 --maxRows 100000)"
+  addresses="$(artemis address show)"
+
+  while IFS='|' read -r _ queue address _; do
+    queue="$(trim "$queue")" address="$(trim "$address")"
+    if [[ -n "$address" ]] && grep -qxF -- "$address" <<<"$declared_addresses"; then
+      change queue purge --name "$queue"
+    fi
+  done < <(tail -n +3 <<<"$queues")
+
+  while IFS= read -r address; do
+    if [[ -z "$address" ]] || internal "$address" || grep -qxF -- "$address" <<<"$declared_addresses"; then
+      continue
+    fi
+    change address delete --name "$address" --force
+  done <<<"$addresses"
+}
+
+main "$@"

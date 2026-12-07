@@ -87,6 +87,10 @@ type ContainerArgsInput struct {
 	// WorkingDir is the directory the container starts in, empty for the
 	// image's own
 	WorkingDir string
+
+	// Entrypoint replaces the image's own, nil for the image's own and empty
+	// to clear it
+	Entrypoint *string
 }
 
 // NamedVolumes are the docker volumes a container mounts, as opposed to host
@@ -223,6 +227,10 @@ func DockerCreateArgs(input ContainerArgsInput) []string {
 
 	if input.WorkingDir != "" {
 		args = append(args, "--workdir="+input.WorkingDir)
+	}
+
+	if input.Entrypoint != nil {
+		args = append(args, "--entrypoint="+*input.Entrypoint)
 	}
 
 	args = append(args, LogArgs(input.LogDriver, input.LogOptions)...)

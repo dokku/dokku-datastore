@@ -45,14 +45,23 @@ verified() {
     assert_success
     assert_output "t"
     ;;
-  rabbitmq)
+  rabbitmq | artemis)
     local port
-    for port in 5671 15671; do
+    for port in $(tls_ports); do
       run --separate-stderr tls_handshake "$port"
       assert_success
       assert_output --partial "Verify return code: 0 (ok)"
     done
     ;;
+  esac
+}
+
+# the ports a datastore serves tls on beside its plain ones: the protocol first,
+# then its web interface
+tls_ports() {
+  case "$PLUGIN" in
+  rabbitmq) echo 5671 15671 ;;
+  artemis) echo 61617 8443 ;;
   esac
 }
 
@@ -96,6 +105,28 @@ openssl_image() {
   assert_output "200"
 }
 
+@test "($DEFINITION) artemis serves tls beside the plain listeners" {
+  [[ "$PLUGIN" == "artemis" ]] || skip "$PLUGIN is not artemis"
+
+  # every protocol over tls, and the console over https, which sends a browser
+  # on to its login page as the plain one does
+  print_certificate | trust
+  run --separate-stderr tls_handshake 61617
+  assert_success
+  run --separate-stderr http_status https://127.0.0.1:8443/console/
+  assert_success
+  assert_output "302"
+
+  # and the plain listeners a linked app still uses. The amqp acceptor answers
+  # a client's greeting with the protocol it speaks, amqp 1.0
+  run --separate-stderr amqp_header 61616
+  assert_success
+  assert_output "AMQP"
+  run --separate-stderr http_status http://127.0.0.1:8161/console/
+  assert_success
+  assert_output "302"
+}
+
 @test "($DEFINITION) certificate prints the certificate the service was created with" {
   run --separate-stderr print_certificate
   assert_success
@@ -114,12 +145,12 @@ openssl_image() {
     run --separate-stderr ssl_of "sslmode=verify-full sslrootcert=/tmp/trusted.crt"
     assert_failure
     ;;
-  rabbitmq)
+  rabbitmq | artemis)
     # and a certificate that is not the server's is refused, so the handshake
     # above verified something
     docker container exec "$(service_container)" sh -c \
       'openssl req -new -newkey rsa:2048 -x509 -days 1 -nodes -subj /CN=other -out /tmp/trusted.crt -keyout /tmp/other.key >/dev/null 2>&1'
-    run --separate-stderr tls_handshake 5671
+    run --separate-stderr tls_handshake "$(tls_ports | cut -d" " -f1)"
     assert_failure
     ;;
   esac

@@ -137,6 +137,22 @@ func TestContainerArgs(t *testing.T) {
 			},
 		},
 		{
+			// an empty entrypoint clears the image's own, which docker takes as
+			// the flag with nothing after it rather than as no flag at all
+			name: "a cleared entrypoint",
+			mutate: func(input *ContainerArgsInput) {
+				entrypoint := ""
+				input.Entrypoint = &entrypoint
+			},
+		},
+		{
+			name: "an entrypoint",
+			mutate: func(input *ContainerArgsInput) {
+				entrypoint := "/usr/local/bin/start"
+				input.Entrypoint = &entrypoint
+			},
+		},
+		{
 			name: "everything at once",
 			mutate: func(input *ContainerArgsInput) {
 				input.ConfigOptions = []string{"--appendonly", "yes"}
@@ -189,7 +205,7 @@ func TestContainerArgs(t *testing.T) {
 func TestContainerArgsOmitsUnsetValues(t *testing.T) {
 	args := strings.Join(DockerCreateArgs(redisContainerArgs()), " ")
 
-	for _, absent := range []string{"--memory", "--shm-size", "--network", "--network-alias", "--log-driver", "--log-opt", "--publish", PublishedPortsLabel} {
+	for _, absent := range []string{"--memory", "--shm-size", "--network", "--network-alias", "--log-driver", "--log-opt", "--publish", "--entrypoint", PublishedPortsLabel} {
 		if strings.Contains(args, absent) {
 			t.Errorf("expected %s to be absent when it is unset, got: %s", absent, args)
 		}
