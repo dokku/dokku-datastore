@@ -92,6 +92,10 @@ configs:
       securityRoles."#".dokku_users.deleteDurableQueue=true
       securityRoles."#".dokku_users.createNonDurableQueue=true
       securityRoles."#".dokku_users.deleteNonDurableQueue=true
+      # a login is checked against the accounts every time rather than against
+      # the ones that succeeded lately, so that a password that was changed, or
+      # a user that was destroyed, is refused at once rather than seconds later
+      authenticationCacheSize=0
 
   tls_properties:
     # the plain acceptors are kept beside this one, so a linked app keeps the
