@@ -93,7 +93,7 @@ jobs:
       # which keeps this a check of the definition rather than of dokku
       - run: |
           read -ra files <<<"$TESTS"
-          bats --print-output-on-failure "${files[@]}"
+          bats --timing --print-output-on-failure "${files[@]}"
         env:
           BATS_LIB_PATH: ${{ steps.setup-bats.outputs.lib-path }}
           DEFINITION: ${{ matrix.definition }}
@@ -126,7 +126,7 @@ jobs:
       # the same definition through both backends, compared as docker sees it:
       # a difference here is a bug in the renderer, since both are handed one
       # set of resolved values
-      - run: bats --print-output-on-failure tests/backends.bats
+      - run: bats --timing --print-output-on-failure tests/backends.bats
         env:
           BATS_LIB_PATH: ${{ steps.setup-bats.outputs.lib-path }}
           DEFINITION: ${{ matrix.definition }}
@@ -151,7 +151,7 @@ jobs:
       # one datastore through a plugin serving every datastore, built on the
       # sdk package the way dokku ships it. What it checks is the dispatch and
       # the hand over from a per-datastore plugin, which no one datastore changes
-      - run: bats --print-output-on-failure tests/sdk.bats
+      - run: bats --timing --print-output-on-failure tests/sdk.bats
         env:
           BATS_LIB_PATH: ${{ steps.setup-bats.outputs.lib-path }}
           DEFINITION: redis
