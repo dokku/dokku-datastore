@@ -604,7 +604,13 @@ func ImportServiceBackup(ctx context.Context, input BackupServiceInput) error {
 
 	input.Logger.Header2(fmt.Sprintf("Restoring %s service %s", input.ServiceType, input.ServiceName)) //nolint:errcheck
 
+	// a backup made before there was an enabled-plugins setting is of a
+	// service that ran every plugin, and its data may be kept in any of them
 	settings := record.Settings
+	if settings.EnabledPlugins == nil && datastore.Definition.Dokku.Plugins != nil {
+		all := service.AllPlugins
+		settings.EnabledPlugins = &all
+	}
 	if err := CreateService(ctx, CreateServiceInput{
 		Backend:            backend.Select(backend.SelectInput{Recorded: record.Backend}),
 		ConfigOptions:      settings.ConfigOptions,
@@ -625,6 +631,7 @@ func ImportServiceBackup(ctx context.Context, input BackupServiceInput) error {
 		SeedRoot:           filepath.Join(input.dataDir(), serviceBackupSeedRoot),
 		ServiceName:        input.ServiceName,
 		ServiceMemory:      &settings.ServiceMemory,
+		EnabledPlugins:     settings.EnabledPlugins,
 		ShmSize:            settings.ShmSize,
 		VolumeTargets:      settings.VolumeTargets,
 		WaitTimeout:        settings.WaitTimeout,

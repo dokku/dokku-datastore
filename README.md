@@ -372,6 +372,16 @@ dokku opensearch:link lollipop playground
 
 A new service runs opensearch 3, and one can be created on 2 with `--image-version`. An upgrade from 2 to 3 reads the data in place.
 
+A service runs only the plugins its `enabled-plugins` names, comma-separated, and a new one runs alerting, custom codecs, geospatial, index management, the job scheduler, knn, notifications, observability, the reports scheduler, security, sql and the system templates. The rest the image ships start slowly and serve what a server of one rarely needs: machine learning and neural search, anomaly detection, security analytics, cross-cluster replication, the performance analyzer, and tools for tuning and studying searches. Leaving them out has the server start about a fifth sooner. Another list is given with `--enabled-plugins` when a service is created or cloned, or set later, where taking a plugin off the list removes it and adding one runs it. `all` runs every plugin the image ships, and clearing the value goes back to the list a new service runs. A change takes a `stop` and a `start`, since a plugin left out is removed from the container as it starts and is only back in one made again, or `--allow-restart` on `set`. A plugin is run along with the plugins it extends, such as `opensearch-ml` with `opensearch-skills`, and the security plugin is run whatever the list says, since the service's accounts are its. A service created before this reports `all` and keeps every plugin its image ships, along with what it keeps in them, and so do its clones and a restore of a backup made before this.
+
+```shell
+dokku opensearch:create lollipop --enabled-plugins opensearch-index-management,opensearch-knn,opensearch-security
+dokku opensearch:info lollipop --enabled-plugins
+dokku opensearch:set --allow-restart lollipop enabled-plugins all
+# and back to the plugins a new service runs
+dokku opensearch:set --allow-restart lollipop enabled-plugins
+```
+
 An export is a tar of an opensearch snapshot, holding every index and data stream an app made, along with the service's index templates, component templates and ingest pipelines. Users are left out, though a clone is given the users of its source. An import replaces every index and data stream in the service. It keeps a copy of the data while it runs, and puts that back if the import fails, so the host needs room for both.
 
 ```shell

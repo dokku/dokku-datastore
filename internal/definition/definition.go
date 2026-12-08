@@ -8,6 +8,7 @@ package definition
 import (
 	"io/fs"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -280,6 +281,12 @@ type Dokku struct {
 	// service-memory setting refused.
 	ServiceMemory *ServiceMemory `yaml:"service_memory"`
 
+	// Plugins declares that a service runs only the plugins of the datastore's
+	// own its enabled-plugins setting names, and which a new service runs.
+	// Nil for a datastore with no plugins to choose, which has enabled-plugins
+	// refused.
+	Plugins *Plugins `yaml:"plugins"`
+
 	// Databases declares that a service can hold databases beside the one named
 	// for it, which an app can be linked to and a command can address. Nil for
 	// a datastore with nothing to address, which has --database refused.
@@ -429,6 +436,25 @@ type ServiceMemory struct {
 	// {{ .ServiceMemory }}, so that a change takes effect without the container
 	// being made again. Without one a change waits for the next rebuild.
 	Change *Command `yaml:"change"`
+}
+
+// Plugins are how a datastore is told which of its plugins to run. The ones a
+// service runs reach templates as {{ .EnabledPlugins }}, space separated, and
+// empty when it runs every plugin its image ships.
+type Plugins struct {
+	// Enabled are the plugins a new service runs, which is its enabled-plugins
+	// setting unless it was created with another
+	Enabled []string `yaml:"enabled"`
+}
+
+// pluginName is what a plugin may be called: a directory of its own, with
+// nothing a path or a list would read
+var pluginName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+// IsPluginName reports whether a name is one a plugin may have. All is not,
+// since it stands for every plugin.
+func IsPluginName(name string) bool {
+	return pluginName.MatchString(name) && name != "all"
 }
 
 // JDBC are the templates an app linked with --jdbc receives. Each is a

@@ -154,6 +154,11 @@ type DocumentationData struct {
 	ServiceMemoryDefault int
 	ServiceMemoryLive    bool
 
+	// EnabledPlugins are the plugins a new service runs, which the
+	// enabled-plugins setting changes. Empty for a datastore that does not
+	// choose its plugins.
+	EnabledPlugins []string
+
 	// Databases is whether an app can be linked to, and a command can address,
 	// a database other than the one named for the service. MakesDatabases is
 	// whether those are made with create-database, and FixedDatabases the
@@ -273,6 +278,8 @@ func NewDocumentationData(input DocumentationDataInput) DocumentationData {
 		ServiceMemory:        serviceMemory != nil,
 		ServiceMemoryDefault: serviceMemoryDefault,
 		ServiceMemoryLive:    serviceMemory != nil && serviceMemory.Change != nil,
+
+		EnabledPlugins: documentedEnabledPlugins(input.Datastore),
 
 		Databases:      databases != nil,
 		MakesDatabases: databases.Makes(),
@@ -636,4 +643,14 @@ func DocumentedArguments(c PluginCommand) []DocumentedFlag {
 	}
 
 	return arguments
+}
+
+// documentedEnabledPlugins are the plugins a new service of the datastore runs,
+// empty for one that does not choose its plugins
+func documentedEnabledPlugins(datastore *service.Datastore) []string {
+	if datastore.Definition.Dokku.Plugins == nil {
+		return nil
+	}
+
+	return datastore.Definition.Dokku.Plugins.Enabled
 }

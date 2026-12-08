@@ -3506,3 +3506,51 @@ func TestOmnisciIsStartedWithoutAShell(t *testing.T) {
 		t.Errorf("expected the image's start script to be run directly, got %q", command)
 	}
 }
+
+// OpenSearch loads every plugin its image ships as it starts, and a new service
+// runs only the ones a server of one commonly needs. The start script removes
+// every plugin the environment does not name, which is the service's
+// enabled-plugins.
+func TestOpensearchStartsWithOnlyThePluginsItRuns(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	for _, name := range []string{"opensearch-2", "opensearch-3"} {
+		opensearch, ok := loaded.Definition(name)
+		if !ok {
+			t.Fatalf("expected an %s definition", name)
+		}
+
+		command := opensearch.Service.Command
+		if len(command) < 2 || command[0] != "dokku-opensearch-start" || command[1] != "opensearch" {
+			t.Errorf("%s: expected opensearch to be started through dokku-opensearch-start, got %q", name, command)
+		}
+
+		if _, ok := opensearch.Rootfs["usr/local/bin/dokku-opensearch-start"]; !ok {
+			t.Errorf("%s: expected the start script to ship with the definition", name)
+		}
+
+		if actual := opensearch.Service.Environment["DOKKU_OPENSEARCH_ENABLED_PLUGINS"]; actual != "{{ .EnabledPlugins }}" {
+			t.Errorf("%s: expected the start script to be handed the plugins the service runs, got %q", name, actual)
+		}
+
+		if opensearch.Dokku.Plugins == nil {
+			t.Fatalf("%s: expected the plugins a new service runs", name)
+		}
+
+		enabled := opensearch.Dokku.Plugins.Enabled
+		for _, plugin := range []string{"opensearch-security", "opensearch-knn", "opensearch-index-management", "opensearch-job-scheduler", "opensearch-sql", "opensearch-alerting"} {
+			if !slices.Contains(enabled, plugin) {
+				t.Errorf("%s: expected a new service to run %s", name, plugin)
+			}
+		}
+
+		for _, plugin := range []string{"opensearch-ml", "opensearch-security-analytics", "opensearch-cross-cluster-replication"} {
+			if slices.Contains(enabled, plugin) {
+				t.Errorf("%s: expected a new service to run without %s", name, plugin)
+			}
+		}
+	}
+}

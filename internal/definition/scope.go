@@ -61,6 +61,10 @@ type Scope struct {
 	ShmSize        string
 	InitialNetwork string
 
+	// EnabledPlugins are the plugins the service runs, space separated, and
+	// empty when it runs every one its image ships
+	EnabledPlugins string
+
 	// LogDriver and LogOptions are the docker logging a container is made
 	// with, already resolved. Empty means the daemon's own default, which is
 	// what every container had before there was anything to say here.

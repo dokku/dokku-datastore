@@ -66,6 +66,10 @@ type CloneServiceInput struct {
 	// for itself
 	ServiceMemory *string
 
+	// EnabledPlugins are the plugins the new service runs, in place of the
+	// ones its source runs
+	EnabledPlugins *string
+
 	// InitialNetwork is the network the new container is attached to on create
 	InitialNetwork *string
 
@@ -138,6 +142,10 @@ type serviceSettings struct {
 	ShmSize            string            `json:"shm_size,omitempty"`
 	VolumeTargets      map[string]string `json:"volume_targets,omitempty"`
 	WaitTimeout        string            `json:"wait_timeout,omitempty"`
+
+	// nil for a definition that leaves no plugins out, and for a backup made
+	// before there was a setting, whose service ran every plugin
+	EnabledPlugins *string `json:"enabled_plugins,omitempty"`
 }
 
 // readServiceSettings reads the settings a service was created or set with.
@@ -174,6 +182,12 @@ func readServiceSettings(datastore *service.Datastore, serviceName string) (serv
 		return serviceSettings{}, err
 	}
 
+	var enabledPlugins *string
+	if datastore.Definition.Dokku.Plugins != nil {
+		value := service.EnabledPlugins(datastore, serviceName)
+		enabledPlugins = &value
+	}
+
 	return serviceSettings{
 		BackupAllDatabases: strings.TrimSpace(common.PropertyGet(commandPrefix, serviceName, service.BackupAllDatabasesProperty)),
 		BackupMailto:       service.BackupMailto(datastore, serviceName),
@@ -195,6 +209,7 @@ func readServiceSettings(datastore *service.Datastore, serviceName string) (serv
 		RestartPolicy:      service.ServiceRestartPolicy(datastore, serviceName),
 		ServiceMemory:      common.ReadFirstLine(serviceFiles.ServiceMemory),
 		ShmSize:            common.ReadFirstLine(serviceFiles.ShmSize),
+		EnabledPlugins:     enabledPlugins,
 		VolumeTargets:      volumeTargets,
 		WaitTimeout:        service.ServiceWaitTimeout(datastore, serviceName),
 	}, nil
@@ -223,6 +238,11 @@ func (s serviceSettings) withOverrides(input CloneServiceInput) serviceSettings 
 		if setting.override != nil {
 			*setting.value = *setting.override
 		}
+	}
+
+	if input.EnabledPlugins != nil {
+		value := *input.EnabledPlugins
+		s.EnabledPlugins = &value
 	}
 
 	lists := []struct {
@@ -394,6 +414,7 @@ func CloneService(ctx context.Context, input CloneServiceInput) error {
 		RootPassword:       input.RootPassword,
 		ServiceName:        input.NewServiceName,
 		ServiceMemory:      &settings.ServiceMemory,
+		EnabledPlugins:     settings.EnabledPlugins,
 		ShmSize:            settings.ShmSize,
 		VolumeTargets:      settings.VolumeTargets,
 		WaitTimeout:        settings.WaitTimeout,

@@ -60,6 +60,7 @@ var InfoKeys = []InfoKey{
 	{Name: "databases", Description: "show the databases an app can be linked to in the service, space separated"},
 	{Name: "definition", Description: "show the definition the service was created with"},
 	{Name: "dsn", Description: "show the service DSN"},
+	{Name: "enabled-plugins", Description: "show the plugins the service runs, all when it runs every plugin its image ships"},
 	{Name: "export-args", Description: "show the extra arguments every export of the service is run with"},
 	{Name: "expose-host", Description: "show the host the exposed DSN names"},
 	{Name: "expose-mode", Description: "show whether exposed ports are published through an ambassador or directly by the service container"},
@@ -183,6 +184,7 @@ func Info(ctx context.Context, input InfoInput) map[string]string {
 	info["mounts"] = service.MountSpecs(mounts)
 	info[service.ServiceMemoryProperty] = common.ReadFirstLine(serviceFiles.ServiceMemory)
 	info["shm-size"] = common.ReadFirstLine(serviceFiles.ShmSize)
+	info[service.EnabledPluginsProperty] = service.EnabledPlugins(input.Datastore, input.ServiceName)
 	// only the volumes the service moved, as it was set. Where the rest are
 	// mounted is the definition's to say, and data-dir and config-dir are where
 	// they live on the host either way

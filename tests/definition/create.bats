@@ -257,6 +257,17 @@ teardown_file() {
   [[ ! -d "$(service_root "$SERVICE-nomemory")" ]] || fail "a refused create left $(service_root "$SERVICE-nomemory") behind"
 }
 
+@test "($DEFINITION) a create naming plugins for a datastore that does not choose them is refused" {
+  grep -Eq '^  plugins:' "$DEFINITION_ROOT/docker-compose.yml" && skip "$DEFINITION chooses its plugins"
+
+  # refused before the pull and before the service root is made, as a service
+  # memory is
+  run --separate-stderr "$BIN" create --backend "$BACKEND" "$PLUGIN" "$SERVICE-noplugins" --image "$IMAGE" --image-version "$IMAGE_VERSION" --enabled-plugins all
+  assert_failure
+  assert_stderr --partial "has no plugins for enabled-plugins to choose"
+  [[ ! -d "$(service_root "$SERVICE-noplugins")" ]] || fail "a refused create left $(service_root "$SERVICE-noplugins") behind"
+}
+
 @test "($DEFINITION) the database is named after the service with its hyphens replaced" {
   # some datastores refuse a hyphen in a database name, so the one a service
   # records has it replaced, and that is the name every template is handed. The

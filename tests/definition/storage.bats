@@ -61,6 +61,9 @@ not_data() {
   */__pycache__/* | /root/.cassandra/nodetool.history) return 0 ;;
   # written again from the environment each time kafka starts
   /opt/kafka/config/server.properties | /opt/kafka/config/*log4j2.yaml) return 0 ;;
+  # the plugins an opensearch service is set to run without, removed from the
+  # image's as it starts
+  /usr/share/opensearch/plugins | /usr/share/opensearch/plugins/*) return 0 ;;
   */orbstack-root.crt | /etc/ssl/certs/ca-certificates.crt) return 0 ;;
   esac
   return 1

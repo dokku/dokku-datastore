@@ -287,6 +287,61 @@ func TestReadServiceSettingsReadsAMissingServiceMemoryAsNone(t *testing.T) {
 	}
 }
 
+// A source made before opensearch left plugins out has nothing recorded and
+// runs every plugin, which its clone is made with too, rather than with the
+// plugins a new service runs. One that set a value hands that value on, and a
+// datastore that leaves nothing out has none to hand on.
+func TestReadServiceSettingsCarriesTheEnabledPlugins(t *testing.T) {
+	opensearch := service.Datastores["opensearch"]
+	withInfoService(t, opensearch, "lollipop")
+
+	settings, err := readServiceSettings(opensearch, "lollipop")
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if settings.EnabledPlugins == nil || *settings.EnabledPlugins != service.AllPlugins {
+		t.Errorf("expected a source with nothing recorded to hand on every plugin, got %v", settings.EnabledPlugins)
+	}
+
+	writeInfoFile(t, service.Files(opensearch, "lollipop").EnabledPlugins, "opensearch-ml")
+	settings, err = readServiceSettings(opensearch, "lollipop")
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if settings.EnabledPlugins == nil || *settings.EnabledPlugins != "opensearch-ml" {
+		t.Errorf("expected the source's value, got %v", settings.EnabledPlugins)
+	}
+
+	redis := service.Datastores["redis"]
+	withInfoService(t, redis, "lollipop")
+	settings, err = readServiceSettings(redis, "lollipop")
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if settings.EnabledPlugins != nil {
+		t.Errorf("expected redis to hand on no enabled plugins, got %q", *settings.EnabledPlugins)
+	}
+}
+
+// A clone runs the plugins its source does unless it is given others
+func TestCloneOverridesTheEnabledPlugins(t *testing.T) {
+	source := "opensearch-knn,opensearch-security"
+	settings := serviceSettings{EnabledPlugins: &source}
+
+	if actual := settings.withOverrides(CloneServiceInput{}); actual.EnabledPlugins == nil || *actual.EnabledPlugins != source {
+		t.Errorf("expected the source's plugins, got %v", actual.EnabledPlugins)
+	}
+
+	given := "all"
+	actual := settings.withOverrides(CloneServiceInput{EnabledPlugins: &given})
+	if actual.EnabledPlugins == nil || *actual.EnabledPlugins != given {
+		t.Errorf("expected the plugins the clone was given, got %v", actual.EnabledPlugins)
+	}
+	if source != "opensearch-knn,opensearch-security" {
+		t.Errorf("expected the source's settings to be left alone, got %q", source)
+	}
+}
+
 func TestCloneImage(t *testing.T) {
 	postgres17 := service.Datastores["postgres"].ForImage("", "17.0")
 	definition17 := postgres17.Definition
