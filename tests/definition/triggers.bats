@@ -8,6 +8,10 @@ load ../test_helper
 APP="ci-triggers-app"
 UNLINKED_APP="ci-triggers-unlinked-app"
 
+# a second name for the recorded image while it is removed, which keeps its
+# layers on the host so that bringing it back downloads nothing
+KEPT_IMAGE="dokku-datastore-test/kept:triggers"
+
 setup_file() {
   datastore_setup_file
   fake_dokku_setup "$APP" "$UNLINKED_APP"
@@ -22,10 +26,16 @@ setup_file() {
 teardown_file() {
   "$BIN" unlink "$PLUGIN" "$SERVICE" "$APP" --no-restart >/dev/null 2>/dev/null || true
   datastore_teardown_file "$SERVICE"
+  docker image rm "$KEPT_IMAGE" >/dev/null 2>/dev/null || true
 }
 
 setup() {
   RECORDED="$RECORDED_IMAGE:$RECORDED_VERSION"
+}
+
+# a test that stopped part of the way leaves the image for the next one
+teardown() {
+  restore_recorded_image
 }
 
 # stops the service, which removes its container
@@ -35,12 +45,21 @@ stop_service() {
 }
 
 # removes the recorded image, as a host restored from a backup would not have
-# it. Skipped rather than forced if anything else on the host still holds it
+# it. Skipped rather than forced if anything else on the host still holds it.
+# Its layers are kept under a second name, so a pull of it downloads nothing
 remove_recorded_image() {
+  docker image tag "$RECORDED" "$KEPT_IMAGE"
   if ! docker image rm --force "$RECORDED" >/dev/null 2>/dev/null || docker image inspect "$RECORDED" >/dev/null 2>/dev/null; then
     run "$BIN" start "$PLUGIN" "$SERVICE"
     assert_success
     skip "$RECORDED is still in use and cannot be removed"
+  fi
+}
+
+# puts back the image remove_recorded_image took away, without downloading it
+restore_recorded_image() {
+  if ! docker image inspect "$RECORDED" >/dev/null 2>/dev/null && docker image inspect "$KEPT_IMAGE" >/dev/null 2>/dev/null; then
+    docker image tag "$KEPT_IMAGE" "$RECORDED"
   fi
 }
 
@@ -99,6 +118,7 @@ assert_service_running() {
   assert_stderr --partial "$SERVICE linked to app $APP"
   assert_stderr --partial "docker image pull $RECORDED"
 
+  restore_recorded_image
   run "$BIN" start "$PLUGIN" "$SERVICE"
   assert_success
 }
@@ -132,6 +152,7 @@ assert_service_running() {
   assert_success
   assert_stderr --partial "unable to start $PLUGIN service $SERVICE"
 
+  restore_recorded_image
   run "$BIN" start "$PLUGIN" "$SERVICE"
   assert_success
 }
