@@ -132,13 +132,14 @@ cql_as() {
 # the container can reach, and the superuser's password. Each step can be run
 # again, so a start that failed part of the way is finished by the next one
 bootstrap() {
-  declare pid user="$DOKKU_CASSANDRA_USER" password="$DOKKU_CASSANDRA_PASSWORD" root="$DOKKU_CASSANDRA_ROOT_PASSWORD" waited=0 current="" output attempt
+  declare pid user="$DOKKU_CASSANDRA_USER" password="$DOKKU_CASSANDRA_PASSWORD" root="$DOKKU_CASSANDRA_ROOT_PASSWORD" deadline current="" output attempt
   echo "===> Creating the service's account and keyspace"
 
   # a node that has never chosen its tokens waits for the ring delay, 30 seconds
   # by default, to hear from the other nodes before it does. A service is a
   # node of its own with nothing to hear from, so it does not wait. The tokens
-  # are kept, so the server started afterwards never waits either
+  # are kept, so the server started afterwards never waits either. For the same
+  # reason it stops without waiting for other nodes to hear that it is stopping
   # shellcheck disable=SC2086
   gosu cassandra cassandra -f \
     -D "cassandra.storagedir=$DATA" \
@@ -147,26 +148,32 @@ bootstrap() {
     -D cassandra.settings.rpc_address=127.0.0.1 \
     -D cassandra.superuser_setup_delay_ms=0 \
     -D cassandra.ring_delay_ms=0 \
+    -D cassandra.shutdown_announce_in_ms=0 \
     -D cassandra.skip_wait_for_gossip_to_settle=0 >/tmp/dokku-cassandra-bootstrap.log 2>&1 &
   pid=$!
 
+  # a login starts a cqlsh of its own, which takes a second, so it is only tried
+  # once the port answers, and that is checked often
+  deadline=$((SECONDS + 300))
   while [[ -z "$current" ]]; do
     if ! kill -0 "$pid" 2>/dev/null; then
       cat /tmp/dokku-cassandra-bootstrap.log >&2
       echo "cassandra exited before the service's account could be made" >&2
       return 1
     fi
-    if QUIET=1 cql_as cassandra "$root" -e "SELECT key FROM system.local"; then
+    if [[ "$SECONDS" -ge "$deadline" ]]; then
+      kill "$pid" || true
+      echo "cassandra did not accept a login in 300 seconds" >&2
+      return 1
+    fi
+    if ! (: >"/dev/tcp/127.0.0.1/$BOOTSTRAP_PORT") 2>/dev/null; then
+      sleep 0.2
+    elif QUIET=1 cql_as cassandra "$root" -e "SELECT key FROM system.local"; then
       current="$root"
     elif QUIET=1 cql_as cassandra cassandra -e "SELECT key FROM system.local"; then
       current="cassandra"
-    elif [[ "$waited" -ge 300 ]]; then
-      kill "$pid" || true
-      echo "cassandra did not accept a login in $waited seconds" >&2
-      return 1
     else
-      sleep 2
-      waited=$((waited + 2))
+      sleep 0.5
     fi
   done
 
@@ -196,9 +203,9 @@ bootstrap() {
     done
   fi
 
-  # with a home of its own, so the history nodetool keeps is not left in the
-  # container
-  HOME=/tmp nodetool stopdaemon >/dev/null 2>&1 || kill "$pid"
+  # cassandra drains itself as it stops on a TERM, the way nodetool stopdaemon
+  # has it do, without starting a jvm for nodetool
+  kill -TERM "$pid"
   wait "$pid" || true
   touch "$MARKER"
   chown "$CASSANDRA_UID:$CASSANDRA_UID" "$MARKER"
@@ -221,8 +228,13 @@ main() {
 
   JVM_EXTRA_OPTS="$*"
   export JVM_EXTRA_OPTS
+
+  # a node announces it is stopping and then waits two seconds for the other
+  # nodes to hear it. A service has no other node to tell, so it stops without
+  # waiting
   exec docker-entrypoint.sh cassandra -f \
     -D "cassandra.storagedir=$DATA" \
+    -D cassandra.shutdown_announce_in_ms=0 \
     -D cassandra.skip_wait_for_gossip_to_settle=0
 }
 
