@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Every postgres and rabbitmq service encrypts the connections its clients ask
+# Every postgres, rabbitmq, artemis and cassandra service encrypts the connections its clients ask
 # it to, with a certificate made when the service was created. These check that
 # a client can insist on it, can verify the server with the certificate the
 # plugin prints, and can swap in a certificate of its own the way the readme
@@ -45,7 +45,7 @@ verified() {
     assert_success
     assert_output "t"
     ;;
-  rabbitmq | artemis)
+  rabbitmq | artemis | cassandra)
     local port
     for port in $(tls_ports); do
       run --separate-stderr tls_handshake "$port"
@@ -62,6 +62,7 @@ tls_ports() {
   case "$PLUGIN" in
   rabbitmq) echo 5671 15671 ;;
   artemis) echo 61617 8443 ;;
+  cassandra) echo 9042 ;;
   esac
 }
 
@@ -127,6 +128,21 @@ openssl_image() {
   assert_output "302"
 }
 
+@test "($DEFINITION) cassandra serves tls and plain connections on the same port" {
+  [[ "$PLUGIN" == "cassandra" ]] || skip "$PLUGIN is not cassandra"
+
+  # a client that asks for tls is given it, verified against the certificate
+  print_certificate | trust
+  run --separate-stderr tls_handshake 9042
+  assert_success
+  assert_output --partial "Verify return code: 0 (ok)"
+
+  # and the plain connection a linked app makes with the url it was given
+  run --separate-stderr cassandra_cql "$SERVICE" "$(cat "$(service_root)/PASSWORD")" "SELECT key FROM system.local;"
+  assert_success
+  assert_output --partial "local"
+}
+
 @test "($DEFINITION) certificate prints the certificate the service was created with" {
   run --separate-stderr print_certificate
   assert_success
@@ -145,11 +161,13 @@ openssl_image() {
     run --separate-stderr ssl_of "sslmode=verify-full sslrootcert=/tmp/trusted.crt"
     assert_failure
     ;;
-  rabbitmq | artemis)
+  rabbitmq | artemis | cassandra)
     # and a certificate that is not the server's is refused, so the handshake
-    # above verified something
-    docker container exec "$(service_container)" sh -c \
-      'openssl req -new -newkey rsa:2048 -x509 -days 1 -nodes -subj /CN=other -out /tmp/trusted.crt -keyout /tmp/other.key >/dev/null 2>&1'
+    # above verified something. It is made where the definition makes its own,
+    # since not every image ships openssl
+    docker container run --rm --entrypoint sh "$(openssl_image)" -c \
+      'openssl req -new -newkey rsa:2048 -x509 -days 1 -nodes -subj /CN=other -out /tmp/other.crt -keyout /tmp/other.key >/dev/null 2>&1 && cat /tmp/other.crt' |
+      trust
     run --separate-stderr tls_handshake "$(tls_ports | cut -d" " -f1)"
     assert_failure
     ;;

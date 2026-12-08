@@ -472,6 +472,88 @@ func TestArtemisEnvironment(t *testing.T) {
 	}
 }
 
+// The cassandra start script is told the memory it sizes the heap from, and
+// where each volume is, so that cassandra reads its configuration, keeps its
+// data and finds its certificate wherever they are mounted rather than where
+// the image would put them.
+func TestCassandraEnvironment(t *testing.T) {
+	loaded, err := registry.Load(registry.LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	cassandra, ok := loaded.Definition("cassandra")
+	if !ok {
+		t.Fatal("expected a cassandra definition")
+	}
+
+	tests := []struct {
+		name          string
+		memory        string
+		serviceMemory string
+		target        map[string]string
+		env           map[string]string
+	}{
+		{
+			name: "nothing set",
+			env:  map[string]string{"CASSANDRA_CONF": "/etc/dokku-cassandra", "DOKKU_CASSANDRA_DATA": "/var/lib/cassandra", "DOKKU_CASSANDRA_CERTS": "/certs", "DOKKU_CASSANDRA_KEYSPACE": "lollipop"},
+		},
+		{
+			name:          "a service memory and a limit",
+			memory:        "4096",
+			serviceMemory: "1536",
+			env:           map[string]string{"DOKKU_CASSANDRA_MEMORY": "4096", "DOKKU_CASSANDRA_SERVICE_MEMORY": "1536"},
+		},
+		{
+			name:   "moved volumes",
+			target: map[string]string{"data": "/dokku-data", "config": "/dokku-config", "certs": "/dokku-certs"},
+			env:    map[string]string{"CASSANDRA_CONF": "/dokku-config", "DOKKU_CASSANDRA_DATA": "/dokku-data", "DOKKU_CASSANDRA_CERTS": "/dokku-certs"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			args, err := ContainerArgs(Input{
+				Definition: cassandra,
+				Scope: definition.Scope{
+					ServiceName:   "lollipop",
+					ContainerName: "dokku.cassandra.lollipop",
+					Host:          "dokku-cassandra-lollipop",
+					Database:      "lollipop",
+					Image:         cassandra.DefaultImage,
+					ImageVersion:  cassandra.DefaultImageVersion,
+					HostRoot:      "/var/lib/dokku/services/cassandra/lollipop",
+					ServiceRoot:   "/var/lib/dokku/services/cassandra/lollipop",
+					Memory:        test.memory,
+					ServiceMemory: test.serviceMemory,
+					Target:        test.target,
+					Port:          map[string]int{"native": 9042},
+					Secret:        map[string]string{"password": "secret"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("unable to render: %s", err)
+			}
+
+			for name, expected := range test.env {
+				if actual := args.Env[name]; actual != expected {
+					t.Errorf("expected %s=%q, got %q", name, expected, actual)
+				}
+			}
+
+			// an unset memory is left out rather than passed empty, which the
+			// start script reads as no memory at all
+			if test.memory == "" {
+				for _, name := range []string{"DOKKU_CASSANDRA_MEMORY", "DOKKU_CASSANDRA_SERVICE_MEMORY"} {
+					if _, ok := args.Env[name]; ok {
+						t.Errorf("expected no %s to be passed, got %q", name, args.Env[name])
+					}
+				}
+			}
+		})
+	}
+}
+
 // A moved volume is mounted at its new path and every path the definition
 // names for it follows, so redis reads its own config and writes its dump
 // where the data is mounted rather than into the container.

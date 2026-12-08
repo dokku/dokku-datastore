@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""Exports, imports and resets the keyspaces of a cassandra service.
+
+An export is a gzipped tar of a snapshot of each table, the sstables cassandra
+itself keeps, along with the schema the keyspace was described with. Cassandra's
+own copy is the only one that keeps every row as the server stores it, with its
+write time and ttl, and an import loads the sstables back with nodetool import.
+Indexes and materialized views are left out of the dump and built again from
+the data once it is loaded.
+
+The server takes snapshots and imports sstables on its own filesystem, so this
+runs beside it with the service's volumes, as cassandra's own user, and reaches
+nodetool and the native transport on the loopback interface.
+
+Called as export, import or reset. An export is written to stdout and an import
+read from stdin, so everything diagnostic goes to stderr.
+"""
+import glob
+import gzip
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+import zlib
+
+LIB = "/opt/cassandra/lib"
+DRIVER_PREFIX = "cassandra-driver-internal-only-"
+
+# the driver cqlsh uses, which the image bundles rather than installs
+for _archive in sorted(glob.glob(os.path.join(LIB, "*.zip"))):
+    _name = os.path.basename(_archive)
+    if _name.startswith(DRIVER_PREFIX):
+        sys.path.insert(0, os.path.join(_archive, "cassandra-driver-" + _name[len(DRIVER_PREFIX):-len(".zip")]))
+    else:
+        sys.path.insert(0, _archive)
+
+from cassandra.auth import PlainTextAuthProvider  # noqa: E402
+from cassandra.cluster import Cluster  # noqa: E402
+
+USER = os.environ["DOKKU_CASSANDRA_USER"]
+PASSWORD = os.environ["DOKKU_CASSANDRA_PASSWORD"]
+KEYSPACE = os.environ["DOKKU_CASSANDRA_KEYSPACE"]
+DATA = os.environ["DOKKU_CASSANDRA_DATA"]
+ALL_KEYSPACES = os.environ.get("DOKKU_CASSANDRA_ALL_KEYSPACES") == "true"
+TIMEOUT_SECONDS = 180
+
+# written last, so an archive that was cut short is known by not having it
+MANIFEST = "dokku-cassandra.json"
+FORMAT = 1
+
+# the order a keyspace's schema is made in. Indexes and views come once the data
+# is loaded, so that they are built from it
+BEFORE_DATA = ("type", "function", "aggregate", "table")
+AFTER_DATA = ("index", "materialized_view")
+
+# the statements naming a keyspace, which is renamed when a dump is imported
+# into a keyspace other than the one it was exported from
+QUALIFIED = (
+    re.compile(r"^(CREATE (?:TYPE|TABLE|FUNCTION|AGGREGATE|MATERIALIZED VIEW) (?:IF NOT EXISTS )?){}\."),
+    re.compile(r"^(CREATE (?:CUSTOM )?INDEX (?:IF NOT EXISTS )?\S+ ON ){}\."),
+    re.compile(r"(\bFROM ){}\."),
+)
+
+
+class Failure(Exception):
+    """Something that went wrong, described for whoever ran the command."""
+
+
+class Unrestored(Failure):
+    """An import that failed and could not put back the data the service had,
+    whose copy of that data is kept rather than removed."""
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def connect():
+    logging.getLogger("cassandra").setLevel(logging.ERROR)
+    cluster = Cluster(
+        ["127.0.0.1"],
+        port=9042,
+        auth_provider=PlainTextAuthProvider(USER, PASSWORD),
+        connect_timeout=30,
+    )
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    while True:
+        try:
+            session = cluster.connect()
+            session.default_timeout = TIMEOUT_SECONDS
+            return session
+        except Exception as error:  # noqa: BLE001
+            if time.monotonic() > deadline:
+                raise Failure("the service is not ready: {}".format(error))
+            time.sleep(1)
+
+
+def nodetool(*arguments):
+    result = subprocess.run(
+        ["nodetool", "-h", "127.0.0.1"] + list(arguments),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=dict(os.environ, HOME="/tmp"),
+        universal_newlines=True,
+    )
+    if result.returncode != 0:
+        raise Failure("nodetool {} failed: {}".format(arguments[0], result.stdout.strip()))
+    return result.stdout
+
+
+def protect(name):
+    """A name as cql writes it: bare when it can be, and quoted otherwise."""
+    if re.match(r"^[a-z][a-z0-9_]*$", name):
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
+def release(session):
+    return session.execute("SELECT release_version FROM system.local").one().release_version
+
+
+def major(version):
+    return int(version.split(".")[0])
+
+
+def keyspaces(session):
+    """Every keyspace an app could have made, leaving out cassandra's own."""
+    rows = session.execute("SELECT keyspace_name FROM system_schema.keyspaces")
+    return sorted(row.keyspace_name for row in rows if not row.keyspace_name.startswith("system"))
+
+
+def exists(session, keyspace):
+    return keyspace in [
+        row.keyspace_name for row in session.execute("SELECT keyspace_name FROM system_schema.keyspaces")
+    ]
+
+
+def describe(session, keyspace):
+    """The statements a keyspace was made with, in the order they are made in."""
+    rows = session.execute("DESCRIBE KEYSPACE " + protect(keyspace))
+    return [{"type": row.type, "name": row.name, "statement": row.create_statement} for row in rows]
+
+
+def tables(session, keyspace):
+    rows = session.execute("SELECT table_name FROM system_schema.tables WHERE keyspace_name = %s", [keyspace])
+    return sorted(row.table_name for row in rows)
+
+
+def snapshot(keyspace_names, tag):
+    nodetool("snapshot", "-t", tag, "--", *keyspace_names)
+
+
+def clear_snapshot(keyspace_names, tag):
+    try:
+        nodetool("clearsnapshot", "-t", tag, "--", *keyspace_names)
+    except Failure as error:
+        log(str(error))
+
+
+def clear_dropped(keyspace):
+    """A drop leaves a snapshot of what it dropped behind, which would keep the
+    data on disk after it was deleted. Only the snapshots cassandra takes of a
+    drop are cleared, so one the operator took is kept."""
+    tags = set()
+    for line in nodetool("listsnapshots").splitlines():
+        fields = line.split()
+        if len(fields) > 1 and fields[1] == keyspace and fields[0].startswith("dropped-"):
+            tags.add(fields[0])
+    for tag in sorted(tags):
+        clear_snapshot([keyspace], tag)
+
+
+def snapshot_files(keyspace, table, tag):
+    """The sstables of a table's snapshot, leaving out the indexes built from
+    them and the files cassandra writes beside them."""
+    found = []
+    for directory in glob.glob(os.path.join(DATA, "data", keyspace, table + "-*", "snapshots", tag)):
+        for name in sorted(os.listdir(directory)):
+            path = os.path.join(directory, name)
+            if not os.path.isfile(path) or "-SAI+" in name or name in ("manifest.json", "schema.cql"):
+                continue
+            found.append(path)
+    return found
+
+
+def renamed(statement, source, target):
+    if source == target:
+        return statement
+    for pattern in QUALIFIED:
+        expression = re.compile(pattern.pattern.format(re.escape(protect(source))))
+        statement = expression.sub(lambda match: match.group(1) + protect(target) + ".", statement)
+    return statement
+
+
+def clear(session, keyspace):
+    """Drops everything in a keyspace, keeping the keyspace and the grants on it.
+    Each kind is dropped before the ones it may depend on."""
+    for row in session.execute(
+        "SELECT view_name FROM system_schema.views WHERE keyspace_name = %s", [keyspace]
+    ):
+        session.execute("DROP MATERIALIZED VIEW {}.{}".format(protect(keyspace), protect(row.view_name)))
+    for kind in ("aggregate", "function"):
+        for row in session.execute(
+            "SELECT {0}_name, argument_types FROM system_schema.{0}s WHERE keyspace_name = %s".format(kind),
+            [keyspace],
+        ):
+            name = getattr(row, kind + "_name")
+            arguments = ", ".join(row.argument_types or [])
+            session.execute("DROP {} {}.{}({})".format(kind.upper(), protect(keyspace), protect(name), arguments))
+    for table in tables(session, keyspace):
+        session.execute("DROP TABLE {}.{}".format(protect(keyspace), protect(table)))
+
+    # a type may be used by another, so each round drops the ones nothing uses
+    while True:
+        types = [
+            row.type_name
+            for row in session.execute(
+                "SELECT type_name FROM system_schema.types WHERE keyspace_name = %s", [keyspace]
+            )
+        ]
+        if not types:
+            break
+        dropped = 0
+        for name in types:
+            try:
+                session.execute("DROP TYPE {}.{}".format(protect(keyspace), protect(name)))
+                dropped += 1
+            except Exception:  # noqa: BLE001
+                pass
+        if dropped == 0:
+            raise Failure("unable to drop the types in {}: {}".format(keyspace, ", ".join(types)))
+
+    clear_dropped(keyspace)
+
+
+def make(session, statements, kinds, source, target):
+    for kind in kinds:
+        for entry in statements:
+            if entry["type"] == kind:
+                session.execute(renamed(entry["statement"], source, target))
+
+
+def load(session, statements, files, source, target):
+    """Makes a keyspace's schema and loads its sstables, then its indexes and
+    views, which are built from them."""
+    make(session, statements, BEFORE_DATA, source, target)
+    for table, directory in files:
+        nodetool("import", "--", target, table, directory)
+    make(session, statements, AFTER_DATA, source, target)
+
+
+def export():
+    session = connect()
+    names = keyspaces(session) if ALL_KEYSPACES else [KEYSPACE]
+    for name in names:
+        if not exists(session, name):
+            raise Failure("the keyspace {} does not exist".format(name))
+
+    manifest = {"format": FORMAT, "release": release(session), "keyspaces": []}
+    tag = "dokku-export-" + uuid.uuid4().hex
+    snapshot(names, tag)
+    try:
+        with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz") as archive:
+            for index, name in enumerate(names):
+                entry = {"name": name, "directory": str(index), "statements": describe(session, name), "tables": []}
+                for table_index, table in enumerate(tables(session, name)):
+                    directory = "{}/{}".format(index, table_index)
+                    entry["tables"].append({"name": table, "directory": directory})
+                    for path in snapshot_files(name, table, tag):
+                        archive.add(path, arcname="{}/{}".format(directory, os.path.basename(path)))
+                manifest["keyspaces"].append(entry)
+
+            body = json.dumps(manifest).encode()
+            info = tarfile.TarInfo(MANIFEST)
+            info.size = len(body)
+            info.mtime = int(time.time())
+            archive.addfile(info, fileobj=io.BytesIO(body))
+    finally:
+        clear_snapshot(names, tag)
+
+
+def unpack(staging):
+    """Reads the dump into a directory under the data volume, where the server
+    can import its sstables from, and returns its manifest."""
+    # read through gzip itself rather than tarfile's own decompression, which
+    # never checks the trailer, so that a dump cut short anywhere is refused.
+    # Whatever follows the archive is read too, for the trailer to be checked
+    try:
+        with gzip.GzipFile(fileobj=sys.stdin.buffer, mode="rb") as compressed:
+            with tarfile.open(fileobj=compressed, mode="r|") as archive:
+                for member in archive:
+                    if not member.isfile() or member.name.startswith("/") or ".." in member.name.split("/"):
+                        continue
+                    archive.extract(member, staging, filter="data")
+            while compressed.read(1 << 16):
+                pass
+    except (tarfile.TarError, EOFError, OSError, zlib.error) as error:
+        raise Failure("the dump could not be read, and nothing was changed: {}".format(error))
+
+    path = os.path.join(staging, MANIFEST)
+    if not os.path.isfile(path):
+        raise Failure("the dump is not a complete export of a cassandra service, and nothing was changed")
+    with open(path) as handle:
+        return json.load(handle)
+
+
+def import_():
+    session = connect()
+    staging = os.path.join(DATA, "dokku-import-" + uuid.uuid4().hex)
+    os.makedirs(staging)
+    try:
+        run_import(session, staging, unpack(staging))
+    except Unrestored:
+        raise
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    shutil.rmtree(staging, ignore_errors=True)
+
+
+def run_import(session, staging, manifest):
+    if manifest.get("format") != FORMAT:
+        raise Failure("the dump was made in a format this release cannot read, and nothing was changed")
+    server = release(session)
+    if major(manifest["release"]) > major(server):
+        raise Failure(
+            "the dump was made by cassandra {}, which {} cannot read, and nothing was changed".format(
+                manifest["release"], server
+            )
+        )
+
+    # each keyspace in the dump, and the one it is loaded into
+    if ALL_KEYSPACES:
+        targets = [(entry, entry["name"]) for entry in manifest["keyspaces"]]
+    else:
+        if len(manifest["keyspaces"]) != 1:
+            raise Failure("the dump holds every keyspace, so it is imported with --all-databases, and nothing was changed")
+        if not exists(session, KEYSPACE):
+            raise Failure("the keyspace {} does not exist, and nothing was changed".format(KEYSPACE))
+        targets = [(manifest["keyspaces"][0], KEYSPACE)]
+
+    # a copy of each keyspace being replaced, hard linked out of a snapshot into
+    # the staging directory so that it outlives the tables being dropped
+    rollback = []
+    tag = "dokku-import-" + uuid.uuid4().hex
+    existing = [target for _, target in targets if exists(session, target)]
+    if existing:
+        snapshot(existing, tag)
+    try:
+        for keyspace_index, target in enumerate(existing):
+            files = []
+            for index, table in enumerate(tables(session, target)):
+                directory = os.path.join(staging, "rollback", str(keyspace_index), str(index))
+                os.makedirs(directory)
+                for path in snapshot_files(target, table, tag):
+                    os.link(path, os.path.join(directory, os.path.basename(path)))
+                files.append((table, directory))
+            rollback.append((target, describe(session, target), files))
+    finally:
+        if existing:
+            clear_snapshot(existing, tag)
+
+    try:
+        for entry, target in targets:
+            if target in existing:
+                clear(session, target)
+            else:
+                keyspace = [item for item in entry["statements"] if item["type"] == "keyspace"]
+                session.execute(keyspace[0]["statement"])
+            files = [
+                (table["name"], os.path.join(staging, table["directory"]))
+                for table in entry["tables"]
+                if os.path.isdir(os.path.join(staging, table["directory"]))
+            ]
+            load(session, entry["statements"], files, entry["name"], target)
+    except Exception as error:
+        log("the import failed, putting back the data the service had: {}".format(error))
+        try:
+            for _, target in targets:
+                if target not in existing and exists(session, target):
+                    session.execute("DROP KEYSPACE " + protect(target))
+                    clear_dropped(target)
+            for target, statements, files in rollback:
+                clear(session, target)
+                load(session, statements, files, target, target)
+        except Exception as restoring:
+            raise Unrestored(
+                "the data the service had could not be put back: {}. "
+                "Its sstables are kept in {}, under rollback, one directory per table".format(restoring, staging)
+            )
+        raise Failure("the import failed, and the data the service had was put back")
+
+
+def reset():
+    session = connect()
+    if not exists(session, KEYSPACE):
+        raise Failure("the keyspace {} does not exist".format(KEYSPACE))
+    clear(session, KEYSPACE)
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else ""
+    actions = {"export": export, "import": import_, "reset": reset}
+    if action not in actions:
+        log("usage: {} <export|import|reset>".format(sys.argv[0]))
+        return 1
+    try:
+        actions[action]()
+    except Failure as error:
+        log(str(error))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -445,10 +445,45 @@ trust() {
 
 # a tls handshake with a port, made from inside the service's container and
 # verified against the certificate it was last handed to trust. For a server
-# that speaks tls from the first byte, which postgres does not
+# that speaks tls from the first byte, which postgres does not. An image with no
+# openssl, such as cassandra's, is asked with python's ssl module instead, which
+# says what openssl does when the server is verified. Neither checks the host
+# name, since the certificate a service makes names none
 tls_handshake() {
-  docker container exec "$(service_container "$2")" sh -c \
-    "openssl s_client -connect localhost:$1 -CAfile /tmp/trusted.crt -verify_return_error </dev/null"
+  # shellcheck disable=SC2016
+  docker container exec "$(service_container "$2")" sh -c '
+    if command -v openssl >/dev/null 2>&1; then
+      exec openssl s_client -connect "localhost:$1" -CAfile /tmp/trusted.crt -verify_return_error </dev/null
+    fi
+    exec python3 -c "
+import socket, ssl, sys
+context = ssl.create_default_context(cafile=\"/tmp/trusted.crt\")
+context.check_hostname = False
+with context.wrap_socket(socket.create_connection((\"127.0.0.1\", int(sys.argv[1])), timeout=10)) as connection:
+    print(\"Protocol:\", connection.version())
+    print(\"Verify return code: 0 (ok)\")
+" "$1"
+  ' _ "$1"
+}
+
+# runs cql in a cassandra service's container as a user, with the password in
+# a credentials file rather than on cqlsh's command line. The statements are
+# the arguments after the password, or stdin when there are none
+cassandra_cql() {
+  local user="$1" password="$2"
+  shift 2
+  # shellcheck disable=SC2016
+  docker container exec -i "$(service_container)" bash -c '
+    credentials="$(mktemp -d)"
+    trap "rm -rf \"$credentials\"" EXIT
+    printf "[PlainTextAuthProvider]\nusername = %s\npassword = %s\n" "$1" "$2" >"$credentials/credentials"
+    chmod 600 "$credentials/credentials"
+    if [[ "$#" -gt 2 ]]; then
+      HOME="$credentials" cqlsh --credentials "$credentials/credentials" 127.0.0.1 9042 -e "$3"
+    else
+      HOME="$credentials" cqlsh --credentials "$credentials/credentials" 127.0.0.1 9042
+    fi
+  ' _ "$user" "$password" "$@"
 }
 
 # what a rabbitmq port answers an amqp client's greeting with, in plain text.

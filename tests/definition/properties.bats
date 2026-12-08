@@ -649,6 +649,16 @@ skip_unless_log_is_capped() {
     assert_success
     assert_output --partial -- "-Xms512m -Xmx512m"
     ;;
+  # the start script hands it to cassandra's own scripts, which make the heap
+  # from it
+  cassandra)
+    run container_inspect "$(service_container)" '{{ range .Config.Env }}{{ println . }}{{ end }}'
+    assert_success
+    assert_line "DOKKU_CASSANDRA_SERVICE_MEMORY=512"
+    run docker container exec "$(service_container)" sh -c 'tr "\0" " " </proc/1/cmdline'
+    assert_success
+    assert_output --partial -- "-Xms512M -Xmx512M"
+    ;;
   *)
     fail "nothing says where $PLUGIN's service memory reaches its container"
     ;;

@@ -126,6 +126,10 @@ logs_in() {
     docker container exec --env "JAVA_ARGS=-Xmx128m" "$container" \
       ./bin/artemis queue stat --user "$SERVICE" --password "$password" --silent >/dev/null 2>&1
     ;;
+  # over cqlsh, which logs in with the password the way a driver does
+  cassandra:password)
+    cassandra_cql "$SERVICE" "$password" "SELECT key FROM system.local;" >/dev/null 2>&1
+    ;;
   meilisearch:password)
     [[ "$(http_status_with -H "Authorization: Bearer $password" http://127.0.0.1:7700/keys)" == 200 ]]
     ;;

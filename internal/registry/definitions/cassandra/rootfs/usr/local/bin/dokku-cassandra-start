@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# dokku-cassandra-start starts cassandra on the configuration and data the
+# service's volumes hold, making the service's account and keyspace the first
+# time there is no data.
+#
+# The configuration directory is seeded from the image's own each time, without
+# overwriting a file that is already there, so a file a new release adds is
+# picked up and the operator's own are kept. The settings dokku needs are written
+# into cassandra.yaml once, when it is first seeded, and are the operator's from
+# then on.
+#
+# Cassandra makes a superuser named cassandra, with the password cassandra, the
+# first time it starts with password authentication. That first start is made on
+# the loopback interface and another port, so nothing outside the container can
+# reach the server until the service's own account has replaced it.
+#
+# Arguments are options for cassandra's jvm, given after the ones it is started
+# with so that they win.
+set -eo pipefail
+
+CONF="${CASSANDRA_CONF:?}"
+DATA="${DOKKU_CASSANDRA_DATA:?}"
+CERTS="${DOKKU_CASSANDRA_CERTS:?}"
+PEM="/tmp/dokku-cassandra/server.pem"
+MARKER="$DATA/dokku-cassandra.bootstrapped"
+BOOTSTRAP_PORT=19042
+
+# the uid the image's entrypoint runs cassandra as
+CASSANDRA_UID=999
+
+# the settings a service needs, written into a cassandra.yaml that was seeded
+# from the image's: accounts with passwords and grants, and tls offered beside
+# plain connections on the same port, with the certificate the start script
+# assembles
+configure() {
+  declare yaml="$CONF/cassandra.yaml" configured
+  configured="$(mktemp)"
+  awk -v pem="$PEM" '
+    /^authenticator:/ { print "authenticator: PasswordAuthenticator"; next }
+    /^authorizer:/ { print "authorizer: CassandraAuthorizer"; next }
+    /^role_manager:/ { print "role_manager: CassandraRoleManager"; next }
+    /^client_encryption_options:/ {
+      print "client_encryption_options:"
+      print "  # tls is offered beside plain connections on the native transport port. The"
+      print "  # key and the certificate are assembled into the keystore from the service'"'"'s"
+      print "  # certs volume each time the service starts"
+      print "  enabled: true"
+      print "  optional: true"
+      print "  ssl_context_factory:"
+      print "    class_name: org.apache.cassandra.security.PEMBasedSslContextFactory"
+      print "  keystore: " pem
+      print "  require_client_auth: false"
+      skipping = 1
+      next
+    }
+    skipping && /^([ \t]|$)/ { next }
+    { skipping = 0; print }
+  ' "$yaml" >"$configured"
+  cat "$configured" >"$yaml"
+  rm -f "$configured"
+}
+
+seed() {
+  declare seeded=false
+  if [[ ! -f "$CONF/cassandra.yaml" ]]; then
+    seeded=true
+  fi
+
+  cp -Rn /etc/cassandra/. "$CONF/"
+  if [[ "$seeded" == "true" ]]; then
+    echo "===> Writing the service's settings into $CONF/cassandra.yaml"
+    configure
+  fi
+}
+
+# the key and the certificate in one file, which is what the keystore reads. Made
+# here rather than kept beside them, so that it follows a moved certs volume and
+# a certificate of the operator's own is served once the service is restarted
+keystore() {
+  mkdir -p "${PEM%/*}"
+  cat "$CERTS/server.key" "$CERTS/server.crt" >"$PEM"
+  chown -R "$CASSANDRA_UID:$CASSANDRA_UID" "${PEM%/*}"
+  chmod 600 "$PEM"
+}
+
+# the heap is the service memory when the service has one, and otherwise half
+# the memory limit. With neither it is held to 1024m rather than the half of the
+# host's memory cassandra would otherwise take, since it reads the host's rather
+# than the container's
+heap() {
+  if [[ -n "$DOKKU_CASSANDRA_SERVICE_MEMORY" ]]; then
+    echo "${DOKKU_CASSANDRA_SERVICE_MEMORY}M"
+  elif [[ -n "$DOKKU_CASSANDRA_MEMORY" ]]; then
+    echo "$((DOKKU_CASSANDRA_MEMORY / 2))M"
+  else
+    echo "1024M"
+  fi
+}
+
+# quotes a value as a cql string
+literal() {
+  declare value="${1//\'/\'\'}"
+  printf "'%s'" "$value"
+}
+
+# quotes a name as a cql identifier
+identifier() {
+  declare value="${1//\"/\"\"}"
+  printf '"%s"' "$value"
+}
+
+# runs statements read from stdin against the bootstrap server as a user, with
+# the password in a credentials file rather than on the command line. What
+# cqlsh printed is shown only when it fails, and not at all when it is asked
+# to be quiet, which is how the server is waited on
+cql_as() {
+  declare user="$1" password="$2" credentials output status=0
+  credentials="$(mktemp -d)"
+  printf "[PlainTextAuthProvider]\nusername = %s\npassword = %s\n" "$user" "$password" >"$credentials/credentials"
+  chmod 600 "$credentials/credentials"
+  output="$(HOME="$credentials" cqlsh --credentials "$credentials/credentials" --request-timeout 30 127.0.0.1 "$BOOTSTRAP_PORT" "${@:3}" 2>&1)" || status=$?
+  rm -rf "$credentials"
+  if [[ "$status" -ne 0 ]] && [[ -z "$QUIET" ]]; then
+    printf "%s\n" "$output" >&2
+  fi
+  return "$status"
+}
+
+# the account and keyspace the service is created with, made on a server only
+# the container can reach. Each step can be run again, so a start that failed
+# part of the way is finished by the next one
+bootstrap() {
+  declare pid user="$DOKKU_CASSANDRA_USER" password="$DOKKU_CASSANDRA_PASSWORD" waited=0 as=""
+  echo "===> Creating the service's account and keyspace"
+
+  # shellcheck disable=SC2086
+  gosu cassandra cassandra -f \
+    -D "cassandra.storagedir=$DATA" \
+    -D cassandra.config.allow_system_properties=true \
+    -D "cassandra.settings.native_transport_port=$BOOTSTRAP_PORT" \
+    -D cassandra.settings.rpc_address=127.0.0.1 \
+    -D cassandra.superuser_setup_delay_ms=0 \
+    -D cassandra.skip_wait_for_gossip_to_settle=0 >/tmp/dokku-cassandra-bootstrap.log 2>&1 &
+  pid=$!
+
+  while [[ -z "$as" ]]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      cat /tmp/dokku-cassandra-bootstrap.log >&2
+      echo "cassandra exited before the service's account could be made" >&2
+      return 1
+    fi
+    if QUIET=1 cql_as "$user" "$password" -e "SELECT key FROM system.local"; then
+      as="service"
+    elif QUIET=1 cql_as cassandra cassandra -e "SELECT key FROM system.local"; then
+      as="default"
+    elif [[ "$waited" -ge 300 ]]; then
+      kill "$pid" || true
+      echo "cassandra did not accept a login in $waited seconds" >&2
+      return 1
+    else
+      sleep 2
+      waited=$((waited + 2))
+    fi
+  done
+
+  if [[ "$as" == "default" ]]; then
+    printf "CREATE ROLE IF NOT EXISTS %s WITH PASSWORD = %s AND SUPERUSER = true AND LOGIN = true;\n" \
+      "$(identifier "$user")" "$(literal "$password")" | cql_as cassandra cassandra
+  fi
+
+  # the default superuser is only made when no role exists, so it does not come
+  # back once it is gone
+  printf "DROP ROLE IF EXISTS cassandra;\nCREATE KEYSPACE IF NOT EXISTS %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};\n" \
+    "$(identifier "$DOKKU_CASSANDRA_KEYSPACE")" | cql_as "$user" "$password"
+
+  # with a home of its own, so the history nodetool keeps is not left in the
+  # container
+  HOME=/tmp nodetool stopdaemon >/dev/null 2>&1 || kill "$pid"
+  wait "$pid" || true
+  touch "$MARKER"
+  chown "$CASSANDRA_UID:$CASSANDRA_UID" "$MARKER"
+}
+
+main() {
+  seed
+  keystore
+  chown -R "$CASSANDRA_UID:$CASSANDRA_UID" "$CONF" "$DATA"
+
+  MAX_HEAP_SIZE="$(heap)"
+  export MAX_HEAP_SIZE
+
+  if [[ ! -f "$MARKER" ]]; then
+    bootstrap
+  fi
+
+  # only needed to make the account, which cassandra keeps from then on
+  unset DOKKU_CASSANDRA_PASSWORD
+
+  JVM_EXTRA_OPTS="$*"
+  export JVM_EXTRA_OPTS
+  exec docker-entrypoint.sh cassandra -f \
+    -D "cassandra.storagedir=$DATA" \
+    -D cassandra.skip_wait_for_gossip_to_settle=0
+}
+
+main "$@"

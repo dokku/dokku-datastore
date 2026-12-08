@@ -41,6 +41,7 @@ func TestAccountFlagsAreDocumentedWhereTheyAreTaken(t *testing.T) {
 		"solr":      {database: true, dumpsDatabase: true},
 		"memcached": {},
 		"valkey":    {database: true, user: true},
+		"cassandra": {database: true, user: true, dumpsDatabase: true},
 
 		"artemis":    {user: true},
 		"kafka":      {user: true},

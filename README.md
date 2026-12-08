@@ -428,6 +428,32 @@ The broker instance is kept in the service's data directory, with its settings i
 dokku artemis:create lollipop --config-options "-XX:+UseZGC"
 ```
 
+## Cassandra
+
+Cassandra is a datastore of its own, a single server whose keyspaces are its databases and whose roles are its users. A linked app is given a `cassandra://` url with its credentials and keyspace in `CASSANDRA_URL`. The service's own account is a superuser that replaces the `cassandra` one the server makes for itself, which is dropped before anything outside the container can reach the server, and `cassandra` cannot be given to a user.
+
+```shell
+dokku cassandra:create lollipop
+dokku cassandra:link lollipop playground
+```
+
+Every service is created with a self-signed certificate, and serves tls on the same port as plain connections, which a client asks for by turning on ssl in its driver. `certificate` prints the certificate, and one of your own is written over `certs/server.crt` and `certs/server.key` as root and served once the service is restarted.
+
+Cassandra tells a driver the address of the container it runs in, so a client of an exposed service on another machine has to stay on the address it connected to, which some drivers only do with their discovery of other hosts turned off, such as `DisableInitialHostLookup` in gocql.
+
+An export is a tar of a snapshot of every table in the keyspace, the sstables the server keeps, along with the schema it was described with, so each row keeps its write time and ttl. An import loads them back with `nodetool import`, and builds the keyspace's indexes and materialized views again from the data. A dump can be imported into a service on the same release of cassandra or a newer one, and not into an older one. An import replaces everything in the keyspace, and keeps a copy of the data while it runs, which it puts back if the import fails.
+
+```shell
+dokku cassandra:export lollipop > data.dump
+dokku cassandra:import lollipop < data.dump
+```
+
+The configuration is kept in the service's `config` directory, seeded from the image's own each time the service starts without overwriting a file that is there. The settings that turn on passwords and tls are written into `cassandra.yaml` when it is created, and are the operator's from then on. Config options are options for cassandra's jvm, given after the ones the service is started with. The heap is the service memory, or half the memory limit, or 1024 megabytes with neither, rather than the half of the host's memory cassandra would otherwise take.
+
+```shell
+dokku cassandra:create lollipop --config-options "-XX:+UseZGC"
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -567,7 +593,7 @@ dokku redis:set --allow-restart lollipop memory 512
 
 ## Datastore memory
 
-The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch, opensearch, kafka and artemis heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
+The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch, opensearch, kafka, artemis and cassandra heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
 
 ```shell
 dokku-datastore create memcached lollipop --service-memory 256
@@ -575,7 +601,7 @@ dokku-datastore create memcached lollipop --service-memory 256
 # redis and valkey take the new maxmemory while they run, with no restart
 dokku redis:set lollipop service-memory 512
 
-# memcached, elasticsearch, opensearch, kafka and artemis read it when they start, so the container is built again
+# memcached, elasticsearch, opensearch, kafka, artemis and cassandra read it when they start, so the container is built again
 dokku memcached:set --allow-restart lollipop service-memory 512
 ```
 
@@ -796,7 +822,7 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, couchdb and clickhouse take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch and kafka have no databases, so they refuse the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch and kafka have no databases, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
@@ -881,6 +907,7 @@ How the data is deleted is up to each datastore:
 - opensearch does the same, and also leaves the `top_queries-` and `security-auditlog-` indices the server writes.
 - kafka deletes every topic except the ones it keeps for itself. The users are kept.
 - artemis deletes every address an app made, with its queues and their messages, and empties the ones its configuration declares, such as `DLQ` and `ExpiryQueue`. The users are kept.
+- cassandra drops every table, materialized view, type, function and aggregate in the keyspace, keeping the keyspace and the grants on it, and clears the snapshots cassandra takes of what it drops.
 - meilisearch deletes every index, and typesense deletes every collection and alias. Both keep their api keys.
 - rabbitmq deletes every vhost, which takes their queues and messages with them, and creates the service's vhost again. The accounts are kept.
 - rethinkdb drops every table in every database but its own.
@@ -1173,7 +1200,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka and artemis change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis and cassandra change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 
@@ -1566,10 +1593,11 @@ dokku postgres:info lollipop --users
 
 `create-user` generates a password the way `create` does when none is given, and one of your own may follow the user name. `set-user-password` gives a user a new one, generated the same way when none is given, and rewrites the url of every app linked as that user, restarting it unless `--no-restart` is given. The apps linked as any other user hold nothing the change touches and are left alone, and the same is true of the password of the user the service was created with, which is still changed with `set lollipop password`. `destroy-database` and `destroy-user` remove what was made, asking first unless `--force` is given, and refuse while an app is linked to it. The database and user a service was created with are only removed with the service. A name may only contain lowercase letters, digits and `_`, start with a letter or `_`, and be at most 32 characters long, and the names a datastore keeps for itself are refused.
 
-Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
+Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. A cassandra user is a role granted every permission on every keyspace the service holds, but cannot manage roles. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
 
 | datastore                                   | databases                                  | users |
 | ------------------------------------------- | ------------------------------------------ | ----- |
+| cassandra                                   | keyspaces, made with `create-database`     | yes   |
 | clickhouse, couchdb, mariadb, mongo, mysql  | made with `create-database`                | yes   |
 | omnisci, postgres and every postgres flavor | made with `create-database`                | yes   |
 | artemis, kafka, opensearch                  | none                                       | yes   |

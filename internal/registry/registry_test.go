@@ -421,6 +421,25 @@ func TestCouchdbSidecarImageIsOnePluginShips(t *testing.T) {
 	}
 }
 
+// Cassandra's image ships no openssl, so its certificate is made in the image the
+// plugin ships dumps to s3 with, which every host already has, rather than in an
+// image only this hook would pull.
+func TestCassandraMakesItsCertificateInAnImagePluginShips(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	cassandra, ok := loaded.Definition("cassandra")
+	if !ok {
+		t.Fatal("expected a cassandra definition")
+	}
+
+	if actual := cassandra.Dokku.Hooks.PreCreate.Image; actual != hostenv.S3BackupImage {
+		t.Errorf("the certificate is made in %q, which is not the image the plugin pulls (%q)", actual, hostenv.S3BackupImage)
+	}
+}
+
 // The bash plugin downloads a dump tool into the running container on every
 // export and import, from a branch rather than a tag.
 func TestCouchdbFetchesNothingAtRuntime(t *testing.T) {
@@ -1429,6 +1448,7 @@ func TestEveryDatastoreWithManyDatabasesExportsThemAll(t *testing.T) {
 	}
 
 	many := map[string]bool{
+		"cassandra":  true,
 		"clickhouse": true,
 		"couchdb":    true,
 		"mariadb":    true,
@@ -2745,6 +2765,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 	postgres := []string{"data", "certs"}
 	expected := map[string][]string{
 		"artemis":                   {"data", "config", "certs"},
+		"cassandra":                 {"data", "config", "certs"},
 		"clickhouse":                {"config", "data"},
 		"couchdb":                   {"config", "data"},
 		"elasticsearch-7":           {"config", "data"},
@@ -3208,9 +3229,9 @@ func TestServiceMemoryIsDeclaredWhereItIsRead(t *testing.T) {
 
 // Memcached's cache is held to the 64 megabytes the bash plugin gave it, now as
 // a value a new service records rather than one its container limit stood in
-// for. Redis, valkey, elasticsearch, opensearch, kafka and artemis keep their own
-// behaviour until they are given one, and only redis and valkey are told a new value
-// while they run.
+// for. Redis, valkey, elasticsearch, opensearch, kafka, artemis and cassandra keep
+// their own behaviour until they are given one, and only redis and valkey are told a
+// new value while they run.
 func TestServiceMemoryDefaults(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3232,6 +3253,7 @@ func TestServiceMemoryDefaults(t *testing.T) {
 		{name: "opensearch-3", defaultMB: 0, changeable: false},
 		{name: "kafka", defaultMB: 0, changeable: false},
 		{name: "artemis", defaultMB: 0, changeable: false},
+		{name: "cassandra", defaultMB: 0, changeable: false},
 	}
 
 	for _, test := range tests {
@@ -3273,6 +3295,7 @@ func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 		users bool
 	}{
 		"artemis":    {users: true},
+		"cassandra":  {makes: true, users: true},
 		"clickhouse": {makes: true, users: true},
 		"couchdb":    {makes: true, users: true},
 		"kafka":      {users: true},

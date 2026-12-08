@@ -56,6 +56,9 @@ not_data() {
   /var/log/* | */logs/* | *.log | *.log.[0-9]*) return 0 ;;
   */.cache/* | */dropin.cache | /var/lib/nginx/*) return 0 ;;
   /root/.*_history) return 0 ;;
+  # the bytecode python caches for cqlsh, and the history nodetool keeps of the
+  # commands the tests run with it
+  */__pycache__/* | /root/.cassandra/nodetool.history) return 0 ;;
   # written again from the environment each time kafka starts
   /opt/kafka/config/server.properties | /opt/kafka/config/*log4j2.yaml) return 0 ;;
   */orbstack-root.crt | /etc/ssl/certs/ca-certificates.crt) return 0 ;;
