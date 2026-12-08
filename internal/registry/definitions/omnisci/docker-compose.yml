@@ -3,6 +3,11 @@ services:
   omnisci:
     image: "{{ .Image }}:{{ .ImageVersion }}"
 
+    # the image's own command, run directly rather than through the shell the
+    # image wraps it in, which never passes a stop on, so the server is shut
+    # down rather than killed once docker gives up waiting for it
+    command: ["/omnisci/startomnisci", "--non-interactive", "--data", "/omnisci-storage/data", "--config", "/omnisci-storage/omnisci.conf"]
+
     volumes:
       - type: bind
         source: "{{ .HostRoot }}/data"
