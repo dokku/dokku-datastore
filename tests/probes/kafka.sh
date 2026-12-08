@@ -16,15 +16,16 @@ if [[ "$ACTION" == *-as ]]; then
   SERVER="dokku-kafka-$SERVICE:9092"
   TOPIC="probe_account"
   RUN=(docker container run --rm -i --add-host "dokku-kafka-$SERVICE:$ADDRESS" --env "AS_USER=$3" --env "AS_PASSWORD=$4"
-    --env KAFKA_HEAP_OPTS=-Xmx128m --entrypoint bash "$IMAGE")
+    --env KAFKA_HEAP_OPTS=-Xmx128m --env "KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Djava.awt.headless=true" --entrypoint bash "$IMAGE")
 else
   SERVER="127.0.0.1:9095"
   TOPIC="probe"
-  RUN=(docker container exec -i --env KAFKA_HEAP_OPTS=-Xmx128m "$CONTAINER" bash)
+  RUN=(docker container exec -i --env KAFKA_HEAP_OPTS=-Xmx128m --env "KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Djava.awt.headless=true" "$CONTAINER" bash)
 fi
 
 # runs a script with a config file for the tools to connect with, which is empty
-# for one that logs in as nobody
+# for one that logs in as nobody. Each tool is a jvm of its own, started with
+# the options that make a short lived one start fastest
 kafka() {
   # shellcheck disable=SC2016
   "${RUN[@]}" -c '
