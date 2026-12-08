@@ -216,8 +216,9 @@ setup() {
   assert_success
   assert_output "512"
 
-  # and back to what every other check expects of this service
-  run "$BIN" upgrade "$PLUGIN" "$SERVICE" --service-memory "$before"
+  # and back to what every other check expects of this service, set rather than
+  # upgraded to, since the next check makes the container again anyway
+  run "$BIN" set "$PLUGIN" "$SERVICE" service-memory "$before"
   assert_success
 
   run --separate-stderr "$BIN" info "$PLUGIN" "$SERVICE" --service-memory
