@@ -1361,3 +1361,38 @@ func TestParseRejectsABrokenServiceMemory(t *testing.T) {
 		})
 	}
 }
+
+// The plugins a new service runs are kept as they were declared, and a name the
+// start script would read as a path, a list or every plugin is refused when the
+// definition is loaded.
+func TestParseReadsThePluginsANewServiceRuns(t *testing.T) {
+	parsed, err := parseCompose(t, validCompose)
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if parsed.Dokku.Plugins != nil {
+		t.Errorf("expected a definition declaring nothing to choose no plugins, got %+v", parsed.Dokku.Plugins)
+	}
+
+	parsed, err = parseCompose(t, validCompose+"  plugins:\n    enabled: [opensearch-ml, query-insights]\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if parsed.Dokku.Plugins == nil || strings.Join(parsed.Dokku.Plugins.Enabled, " ") != "opensearch-ml query-insights" {
+		t.Errorf("expected the plugins as they were declared, got %+v", parsed.Dokku.Plugins)
+	}
+
+	tests := map[string]string{
+		"  plugins: {}\n": "names no plugin",
+		"  plugins:\n    enabled: [../opensearch-ml]\n":             "not the name of a plugin",
+		"  plugins:\n    enabled: [\"ml skills\"]\n":                "not the name of a plugin",
+		"  plugins:\n    enabled: [all]\n":                          "not the name of a plugin",
+		"  plugins:\n    enabled: [opensearch-ml, opensearch-ml]\n": "more than once",
+	}
+	for block, expected := range tests {
+		_, err := parseCompose(t, validCompose+block)
+		if err == nil || !strings.Contains(err.Error(), expected) {
+			t.Errorf("expected %q to be refused with %q, got %v", block, expected, err)
+		}
+	}
+}

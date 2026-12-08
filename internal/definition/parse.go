@@ -392,6 +392,25 @@ func validate(input ParseInput, serviceKey string, service composeService, defin
 		}
 	}
 
+	// each is handed to the start script as a directory name, and all names
+	// every plugin in the enabled-plugins setting
+	if plugins := definition.Dokku.Plugins; plugins != nil {
+		if len(plugins.Enabled) == 0 {
+			return fail("plugins names no plugin a new service runs")
+		}
+
+		seen := map[string]bool{}
+		for _, plugin := range plugins.Enabled {
+			if !IsPluginName(plugin) {
+				return fail("plugins has %q, which is not the name of a plugin", plugin)
+			}
+			if seen[plugin] {
+				return fail("plugins names %q more than once", plugin)
+			}
+			seen[plugin] = true
+		}
+	}
+
 	if err := validateAccounts(definition); err != nil {
 		return fail("%s", err)
 	}

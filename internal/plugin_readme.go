@@ -310,6 +310,7 @@ func readmeUsage(input ReadmeInput) ([]string, error) {
 	sections = append(sections, readmeExtraArgs(input.Data)...)
 	sections = append(sections, readmeWaitTimeout(input.Data)...)
 	sections = append(sections, readmeServiceMemory(input.Data)...)
+	sections = append(sections, readmeEnabledPlugins(input.Data)...)
 	sections = append(sections, readmeVolumeTargets(input.Data)...)
 	sections = append(sections, readmeMigrations(input.Data)...)
 	sections = append(sections, readmeReservedNames(input.Data)...)
@@ -509,6 +510,8 @@ func documentsProperty(property SettableProperty, data DocumentationData) bool {
 		return data.RootPassword
 	case property.Name == service.ServiceMemoryProperty:
 		return data.ServiceMemory
+	case property.Name == service.EnabledPluginsProperty:
+		return len(data.EnabledPlugins) > 0
 	}
 
 	return true
@@ -702,6 +705,28 @@ func readmeServiceMemory(data DocumentationData) []string {
 			given + " " + takes,
 		"It is separate from the container's `memory` limit, which is unlimited unless it is set. " +
 			"When both are set, keep the service memory below the limit, since a datastore that grows past the limit has its container killed.",
+	}
+}
+
+// readmeEnabledPlugins explains the plugins a new service runs and how to
+// change them, for a datastore that chooses its plugins
+func readmeEnabledPlugins(data DocumentationData) []string {
+	if len(data.EnabledPlugins) == 0 {
+		return nil
+	}
+
+	plugins := make([]string, 0, len(data.EnabledPlugins))
+	for _, plugin := range data.EnabledPlugins {
+		plugins = append(plugins, "`"+plugin+"`")
+	}
+
+	return []string{
+		"### Plugins",
+		fmt.Sprintf("A service runs only the plugins its `enabled-plugins` names, comma-separated, and removes the rest its image ships as it starts. A new service runs %s, which leaves out ones that start slowly and serve what a server of one rarely needs. ", strings.Join(plugins, ", ")) +
+			fmt.Sprintf("Another list is given with `--enabled-plugins` when a service is created or cloned, changed with `dokku %s lollipop enabled-plugins <plugins>`, set to `all` for every plugin the image ships, cleared to go back to the list a new service runs, and reported by `dokku %s lollipop --enabled-plugins`. ", data.Command("set"), data.Command("info")) +
+			fmt.Sprintf("A change reaches the container the next time one is built, so use `dokku %s` and then `dokku %s`, or pass `--allow-restart` to `set`. ", data.Command("stop"), data.Command("start")) +
+			"A plugin is run along with the plugins it extends, which need not be listed.",
+		"A service created before plugins were chosen runs every plugin, and reports `all`, as do its clones and its backups once restored.",
 	}
 }
 

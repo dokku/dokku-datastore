@@ -119,6 +119,12 @@ type CreateServiceInput struct {
 	// datastore.
 	ServiceMemory *string
 
+	// EnabledPlugins are the plugins the service runs, as the enabled-plugins
+	// setting takes them. Nil or empty gives a new service the definition's
+	// default list. A clone and a restore are given what the service they come
+	// from ran.
+	EnabledPlugins *string
+
 	// ShmSize is the shared memory size to use for the service
 	ShmSize string
 
@@ -230,6 +236,27 @@ func CreateService(ctx context.Context, input CreateServiceInput) error {
 	}
 	if err := service.CheckServiceMemory(input.Datastore.Definition, serviceMemory); err != nil {
 		return err
+	}
+
+	// only for a definition that chooses plugins. A value given to one that
+	// does not is refused, and a clone or a restore only hands one on for a
+	// datastore that chooses them
+	var enabledPlugins *string
+	if input.Datastore.Definition.Dokku.Plugins == nil && input.EnabledPlugins != nil {
+		if err := service.ValidateEnabledPlugins(input.Datastore.Definition, *input.EnabledPlugins); err != nil {
+			return err
+		}
+	}
+	if input.Datastore.Definition.Dokku.Plugins != nil {
+		value := ""
+		if input.EnabledPlugins != nil {
+			value = *input.EnabledPlugins
+		}
+		if err := service.ValidateEnabledPlugins(input.Datastore.Definition, value); err != nil {
+			return err
+		}
+		value = service.ResolveEnabledPlugins(input.Datastore.Definition, value)
+		enabledPlugins = &value
 	}
 
 	// against the definition the version settled on, which is the one whose
@@ -367,6 +394,7 @@ func CreateService(ctx context.Context, input CreateServiceInput) error {
 		PostStartNetworks:  input.PostStartNetworks,
 		RestartPolicy:      input.RestartPolicy,
 		ServiceMemory:      serviceMemory,
+		EnabledPlugins:     enabledPlugins,
 		WaitTimeout:        input.WaitTimeout,
 		Mounts:             input.Mounts,
 		VolumeTargets:      input.VolumeTargets,

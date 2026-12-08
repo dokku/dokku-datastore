@@ -326,6 +326,11 @@ type ServiceFiles struct {
 	// ShmSize is the shared memory size file for the service
 	ShmSize string
 
+	// EnabledPlugins is the file holding the plugins the service runs. A
+	// service made before its definition chose plugins has none, and runs
+	// every plugin.
+	EnabledPlugins string
+
 	// Backend records which execution backend the service was created with, so
 	// that changing the host default does not move a service that already exists
 	Backend string
@@ -354,22 +359,23 @@ func LegacyCronFile(s *Datastore, serviceName string) string {
 func Files(s *Datastore, serviceName string) ServiceFiles {
 	folders := Folders(s, serviceName)
 	return ServiceFiles{
-		ConfigOptions: filepath.Join(folders.Root, "CONFIG_OPTIONS"),
-		DatabaseName:  filepath.Join(folders.Root, "DATABASE_NAME"),
-		Env:           filepath.Join(folders.Root, "ENV"),
-		ID:            filepath.Join(folders.Root, "ID"),
-		Links:         filepath.Join(folders.Root, "LINKS"),
-		Image:         filepath.Join(folders.Root, "IMAGE"),
-		Definition:    filepath.Join(folders.Root, "DEFINITION"),
-		ImageVersion:  filepath.Join(folders.Root, "IMAGE_VERSION"),
-		Memory:        filepath.Join(folders.Root, "MEMORY"),
-		Password:      filepath.Join(folders.Root, "PASSWORD"),
-		Port:          filepath.Join(folders.Root, "PORT"),
-		ServiceMemory: filepath.Join(folders.Root, "SERVICE_MEMORY"),
-		ShmSize:       filepath.Join(folders.Root, "SHM_SIZE"),
-		Backend:       filepath.Join(folders.Root, "BACKEND"),
-		Compose:       filepath.Join(folders.Root, "docker-compose.yml"),
-		PreCreate:     filepath.Join(folders.Root, "PRE_CREATE"),
+		ConfigOptions:  filepath.Join(folders.Root, "CONFIG_OPTIONS"),
+		DatabaseName:   filepath.Join(folders.Root, "DATABASE_NAME"),
+		Env:            filepath.Join(folders.Root, "ENV"),
+		ID:             filepath.Join(folders.Root, "ID"),
+		Links:          filepath.Join(folders.Root, "LINKS"),
+		Image:          filepath.Join(folders.Root, "IMAGE"),
+		Definition:     filepath.Join(folders.Root, "DEFINITION"),
+		ImageVersion:   filepath.Join(folders.Root, "IMAGE_VERSION"),
+		Memory:         filepath.Join(folders.Root, "MEMORY"),
+		Password:       filepath.Join(folders.Root, "PASSWORD"),
+		Port:           filepath.Join(folders.Root, "PORT"),
+		ServiceMemory:  filepath.Join(folders.Root, "SERVICE_MEMORY"),
+		ShmSize:        filepath.Join(folders.Root, "SHM_SIZE"),
+		EnabledPlugins: filepath.Join(folders.Root, "ENABLED_PLUGINS"),
+		Backend:        filepath.Join(folders.Root, "BACKEND"),
+		Compose:        filepath.Join(folders.Root, "docker-compose.yml"),
+		PreCreate:      filepath.Join(folders.Root, "PRE_CREATE"),
 	}
 }
 

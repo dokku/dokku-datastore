@@ -6,6 +6,7 @@
 load ../test_helper
 
 UPGRADED="$SERVICE-upgraded"
+CHOSEN="$SERVICE-chosen"
 
 setup_file() {
   datastore_setup_file
@@ -15,7 +16,7 @@ setup_file() {
 }
 
 teardown_file() {
-  datastore_teardown_file "$SERVICE" "$UPGRADED"
+  datastore_teardown_file "$SERVICE" "$UPGRADED" "$CHOSEN"
 }
 
 setup() {
@@ -76,6 +77,100 @@ import_dump() {
   assert_success
   run request_as painter:easel_2 GET ""
   assert_line --index -1 "401"
+}
+
+# the plugins the server runs, one to a line. A server just started answers on
+# its port a little before it takes the service's account, so that is waited for
+plugins() {
+  local output _
+  for _ in $(seq 1 60); do
+    output="$(request_as "$SERVICE:$(cat "$(service_root)/PASSWORD")" GET "_cat/plugins?h=component")"
+    if [[ "${output##*$'\n'}" == 2* ]]; then
+      sort -u <<<"${output%$'\n'*}"
+      return 0
+    fi
+    sleep 1
+  done
+  fail "$output"
+}
+
+@test "($DEFINITION) a service runs only the plugins it enables" {
+  local defaults chosen
+  run --separate-stderr "$BIN" info "$PLUGIN" "$SERVICE" --enabled-plugins
+  assert_success
+  assert_output --partial "opensearch-knn"
+  refute_output --partial "opensearch-ml"
+  defaults="$output"
+
+  run plugins
+  assert_success
+  refute_line opensearch-ml
+  refute_line opensearch-cross-cluster-replication
+  assert_line opensearch-knn
+  assert_line opensearch-geospatial
+  assert_line opensearch-security
+
+  run --separate-stderr "$BIN" set "$PLUGIN" "$SERVICE" enabled-plugins ../opensearch-knn
+  assert_failure
+  assert_stderr --partial "is not the name of a plugin"
+
+  # one taken off the list is removed and one added is run, and the security
+  # plugin is run even when it is left off
+  chosen="$(tr ',' '\n' <<<"$defaults" | grep -v -x -e opensearch-geospatial -e opensearch-security | paste -s -d, -),opensearch-ltr"
+  run "$BIN" set --allow-restart "$PLUGIN" "$SERVICE" enabled-plugins "$chosen"
+  assert_success
+
+  run plugins
+  assert_success
+  refute_line opensearch-geospatial
+  assert_line opensearch-ltr
+  assert_line opensearch-security
+  assert_line opensearch-knn
+  refute_line opensearch-ml
+
+  run "$BIN" set --allow-restart "$PLUGIN" "$SERVICE" enabled-plugins all
+  assert_success
+
+  run plugins
+  assert_success
+  assert_line opensearch-ml
+  assert_line opensearch-cross-cluster-replication
+
+  # a service made before plugins were chosen has nothing recorded, and runs
+  # every plugin
+  rm "$(service_root)/ENABLED_PLUGINS"
+  run --separate-stderr "$BIN" info "$PLUGIN" "$SERVICE" --enabled-plugins
+  assert_success
+  assert_output "all"
+
+  # cleared, it is the list a new service runs, written out in full. Left for
+  # the next rebuild to reach the container, since nothing looks at the
+  # plugins before then
+  run "$BIN" set "$PLUGIN" "$SERVICE" enabled-plugins
+  assert_success
+  run --separate-stderr "$BIN" info "$PLUGIN" "$SERVICE" --enabled-plugins
+  assert_success
+  assert_output "$defaults"
+}
+
+@test "($DEFINITION) a service is created with the plugins it is given" {
+  # IMAGE is the run's, set by the helper rather than a misspelling of the image
+  # the upgrade check below names
+  # shellcheck disable=SC2153
+  run "$BIN" create --backend "$BACKEND" "$PLUGIN" "$CHOSEN" --image "$IMAGE" --image-version "$IMAGE_VERSION" \
+    --enabled-plugins opensearch-knn,opensearch-ml
+  assert_success
+
+  run --separate-stderr "$BIN" info "$PLUGIN" "$CHOSEN" --enabled-plugins
+  assert_success
+  assert_output "opensearch-knn,opensearch-ml"
+
+  local password output
+  password="$(cat "$(service_root "$CHOSEN")/PASSWORD")"
+  output="$(docker container run --rm --network "container:$(service_container "$CHOSEN")" curlimages/curl:8.16.0 -s \
+    -u "$CHOSEN:$password" "http://127.0.0.1:9200/_cat/plugins?h=component" | sort -u)"
+  # along with what the ones it names extend, and the security plugin
+  assert_equal "$output" "$(printf '%s\n' opensearch-job-scheduler opensearch-knn opensearch-ml opensearch-security)"
 }
 
 @test "($DEFINITION) an export carries data streams, closed indices, templates and pipelines" {

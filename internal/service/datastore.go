@@ -1854,6 +1854,7 @@ func (s *Datastore) scope(serviceName string) definition.Scope {
 		Memory:          render.MemoryLimit(common.ReadFirstLine(serviceFiles.Memory)),
 		ServiceMemory:   common.ReadFirstLine(serviceFiles.ServiceMemory),
 		ShmSize:         common.ReadFirstLine(serviceFiles.ShmSize),
+		EnabledPlugins:  TemplateEnabledPlugins(s.Definition, EnabledPlugins(s, serviceName)),
 	}
 
 	// the account the service was created with, which every template is

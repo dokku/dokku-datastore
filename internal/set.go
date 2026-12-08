@@ -430,6 +430,25 @@ var SettableProperties = []SettableProperty{
 		},
 	},
 	{
+		Name:        service.EnabledPluginsProperty,
+		Description: "the plugins the service runs, comma-separated, `all` for every plugin the image ships, empty for the ones a new service runs",
+		// a plugin is left out as the container starts and is only back in one
+		// made again from the image, so either way it waits for a new container
+		TakesEffect: EffectRebuild,
+		validate:    singleLine(service.EnabledPluginsProperty),
+		validateService: func(s *service.Datastore, serviceName string, value string) error {
+			return service.ValidateEnabledPlugins(s.Definition, value)
+		},
+		read: func(s *service.Datastore, serviceName string) (string, error) {
+			return service.EnabledPlugins(s, serviceName), nil
+		},
+		// written out in full, so that the service keeps its plugins when a
+		// later release changes the ones a new service runs
+		write: func(s *service.Datastore, serviceName string, value string) error {
+			return service.WriteEnabledPlugins(s, serviceName, service.ResolveEnabledPlugins(s.Definition, value))
+		},
+	},
+	{
 		Name:        service.ShmSizeProperty,
 		Description: "the shared memory size of the container, such as `64m`",
 		TakesEffect: EffectRebuild,

@@ -81,6 +81,10 @@ type CommitServiceConfigInput struct {
 	// ShmSize is the shared memory size to commit for the service
 	ShmSize string
 
+	// EnabledPlugins are the plugins the service runs. Nil writes nothing,
+	// which a definition that does not choose plugins has no use for.
+	EnabledPlugins *string
+
 	// InitialNetwork is the initial network to commit for the service
 	InitialNetwork string
 
@@ -165,6 +169,12 @@ func CommitServiceConfig(input CommitServiceConfigInput) error {
 	})
 	if err != nil {
 		return fmt.Errorf("failed to write shm size to %s: %w", serviceFiles.ShmSize, err)
+	}
+
+	if input.EnabledPlugins != nil {
+		if err := WriteEnabledPlugins(input.Datastore, input.ServiceName, *input.EnabledPlugins); err != nil {
+			return err
+		}
 	}
 
 	err = RecordImage(RecordImageInput{

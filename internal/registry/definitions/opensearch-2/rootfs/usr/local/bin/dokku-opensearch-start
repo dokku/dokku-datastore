@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# dokku-opensearch-start removes the plugins the service does not run, then
+# starts opensearch the way the image does.
+#
+# The plugins the service runs are named in DOKKU_OPENSEARCH_ENABLED_PLUGINS,
+# space separated, and every one when it is unset. The plugins those extend are
+# run with them, and the rest are deleted from the container rather than moved
+# aside, since moving a directory the image ships can copy it whole, so one
+# enabled again is back once the container is made again from the image.
+#
+# Arguments are the image's own command, handed to its entrypoint.
+set -eo pipefail
+
+OPENSEARCH_HOME=/usr/share/opensearch
+
+# the service's accounts and the encryption between nodes are the security
+# plugin's, so the service cannot start without it
+KEPT=opensearch-security
+
+# the plugins a plugin extends and cannot start without, one to a line. Those
+# marked optional are left to the list, and a module the image always loads is
+# not in the plugins directory
+requires() {
+  declare descriptor="$OPENSEARCH_HOME/plugins/$1/plugin-descriptor.properties" extended
+  [[ -f "$descriptor" ]] || return 0
+  extended="$(sed -n 's/^extended\.plugins=//p' "$descriptor")"
+  tr ',' '\n' <<<"$extended" | while IFS= read -r dependency; do
+    dependency="${dependency//[[:space:]]/}"
+    if [[ -n "$dependency" ]] && [[ "$dependency" != *";optional=true" ]] && [[ -d "$OPENSEARCH_HOME/plugins/$dependency" ]]; then
+      echo "$dependency"
+    fi
+  done
+}
+
+if [[ -n "${DOKKU_OPENSEARCH_ENABLED_PLUGINS+set}" ]]; then
+  declare -A enabled=()
+  pending=()
+  for plugin in $DOKKU_OPENSEARCH_ENABLED_PLUGINS; do
+    if [[ ! -d "$OPENSEARCH_HOME/plugins/$plugin" ]]; then
+      echo "=====> Skipping $plugin, which is not a plugin the image ships" >&2
+      continue
+    fi
+    enabled[$plugin]=1
+    pending+=("$plugin")
+  done
+
+  # what a plugin extends is kept with it, since opensearch refuses to start
+  # with one missing
+  while [[ "${#pending[@]}" -gt 0 ]]; do
+    plugin="${pending[0]}"
+    pending=("${pending[@]:1}")
+    while IFS= read -r dependency; do
+      if [[ -n "$dependency" ]] && [[ -z "${enabled[$dependency]:-}" ]]; then
+        echo "=====> Keeping $dependency, which $plugin extends" >&2
+        enabled[$dependency]=1
+        pending+=("$dependency")
+      fi
+    done < <(requires "$plugin")
+  done
+
+  for directory in "$OPENSEARCH_HOME"/plugins/*/; do
+    plugin="$(basename "$directory")"
+    if [[ -n "${enabled[$plugin]:-}" ]]; then
+      continue
+    fi
+
+    if [[ "$plugin" == "$KEPT" ]]; then
+      echo "=====> Keeping $plugin, which the service cannot run without" >&2
+      continue
+    fi
+
+    rm -rf "$directory"
+  done
+fi
+unset DOKKU_OPENSEARCH_ENABLED_PLUGINS
+
+exec "$OPENSEARCH_HOME/opensearch-docker-entrypoint.sh" "$@"

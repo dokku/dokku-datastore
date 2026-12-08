@@ -3,10 +3,12 @@ services:
   opensearch:
     image: "{{ .Image }}:{{ .ImageVersion }}"
 
-    # both named here rather than in opensearch.yml, so that they follow a moved
-    # volume. A snapshot repository is only allowed under path.repo, which is
-    # what export and import go through
+    # started through a script that first removes the plugins the service does
+    # not run. The paths are named here rather than in opensearch.yml, so that
+    # they follow a moved volume. A snapshot repository is only allowed under
+    # path.repo, which is what export and import go through
     command:
+      - dokku-opensearch-start
       - opensearch
       - "-Epath.data={{ .Target.data }}"
       - "-Epath.repo={{ .Target.snapshots }}"
@@ -16,6 +18,11 @@ services:
       # has, where the pre create hook makes ones of the service's own
       DISABLE_INSTALL_DEMO_CONFIG: "true"
       DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI: "true"
+
+      # the plugins the service runs, which the start script removes every
+      # other one of. A service that runs every plugin renders this to
+      # nothing, which leaves it out
+      DOKKU_OPENSEARCH_ENABLED_PLUGINS: "{{ .EnabledPlugins }}"
 
       # the heap is the service memory when the service has one. Otherwise,
       # with a memory limit, it is half of that, which the pre create hook puts
@@ -124,6 +131,27 @@ x-dokku:
 
   # opensearch takes longer to answer than the probe's own default allows
   wait_timeout: 60
+
+  # the plugins a new service runs. The rest the image ships start slowly and
+  # serve what a server of one rarely needs: machine learning, anomaly and
+  # threat detection, replication from another cluster, the performance
+  # analyzer, and tools for tuning and studying searches. The security plugin
+  # is run whatever a service names, since the service's accounts are its
+  plugins:
+    enabled:
+      - opensearch-alerting
+      - opensearch-custom-codecs
+      - opensearch-geospatial
+      - opensearch-index-management
+      - opensearch-job-scheduler
+      - opensearch-knn
+      - opensearch-notifications
+      - opensearch-notifications-core
+      - opensearch-observability
+      - opensearch-reports-scheduler
+      - opensearch-security
+      - opensearch-sql
+      - opensearch-system-templates
 
   # the heap is fixed when the jvm starts, so there is no change to declare and
   # a new size waits for the container to be made again. There is no default

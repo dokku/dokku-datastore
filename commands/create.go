@@ -50,6 +50,8 @@ type CreateCommand struct {
 	postStartNetwork []string
 	// serviceMemory is the memory the datastore is told to use for itself
 	serviceMemory string
+	// enabledPlugins are the plugins the datastore runs, for one that chooses
+	enabledPlugins string
 
 	// shmSize is the shared memory size to use for the service
 	shmSize string
@@ -137,6 +139,7 @@ func (c *CreateCommand) FlagSet() *flag.FlagSet {
 	f.StringSliceVarP(&c.postCreateNetwork, "post-create-network", "P", []string{}, "a comma-separated list of networks to attach the service container to after service creation")
 	f.StringVarP(&c.rootPassword, "root-password", "r", "", "override the root-level service password, for datastores that have one")
 	f.StringSliceVarP(&c.postStartNetwork, "post-start-network", "S", []string{}, "a comma-separated list of networks to attach the service container to after service start")
+	f.StringVar(&c.enabledPlugins, "enabled-plugins", "", "a comma-separated list of the plugins the datastore runs, or all for every plugin its image ships, for datastores that choose their plugins (default: the datastore's default list)")
 	f.StringVar(&c.serviceMemory, "service-memory", "", "memory in megabytes the datastore itself is told to use, such as a cache size or a heap, for datastores that support it (default: the datastore's own)")
 	f.StringVarP(&c.shmSize, "shm-size", "s", "", "override shared memory size for the service docker container")
 	f.StringVar(&c.logDriver, "log-driver", "", "the docker logging driver to run the service container with (default: the daemon's own)")
@@ -172,6 +175,7 @@ func (c *CreateCommand) AutocompleteFlags() complete.Flags {
 			"--root-password":       complete.PredictAnything,
 			"--post-start-network":  complete.PredictAnything,
 			"--service-memory":      complete.PredictAnything,
+			"--enabled-plugins":     complete.PredictAnything,
 			"--shm-size":            complete.PredictAnything,
 			"--log-driver":          complete.PredictAnything,
 			"--log-opt":             complete.PredictAnything,
@@ -290,6 +294,7 @@ func (c *CreateCommand) run(flags *flag.FlagSet, arguments map[string]command.Ar
 		RootPassword:       c.rootPassword,
 		ServiceName:        serviceName,
 		ServiceMemory:      changedString(flags, "service-memory", c.serviceMemory),
+		EnabledPlugins:     changedString(flags, "enabled-plugins", c.enabledPlugins),
 		ShmSize:            c.shmSize,
 		Logger:             logger,
 	})

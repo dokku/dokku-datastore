@@ -46,6 +46,8 @@ type CloneCommand struct {
 	postStartNetwork []string
 	// serviceMemory is the memory the datastore is told to use for itself
 	serviceMemory string
+	// enabledPlugins are the plugins the datastore runs, for one that chooses
+	enabledPlugins string
 
 	// shmSize is the shared memory size to use for the service
 	shmSize string
@@ -141,6 +143,7 @@ func (c *CloneCommand) FlagSet() *flag.FlagSet {
 	f.StringSliceVarP(&c.postCreateNetwork, "post-create-network", "P", []string{}, "a comma-separated list of networks to attach the service container to after service creation")
 	f.StringVarP(&c.rootPassword, "root-password", "r", "", "override the root-level service password, for datastores that have one")
 	f.StringSliceVarP(&c.postStartNetwork, "post-start-network", "S", []string{}, "a comma-separated list of networks to attach the service container to after service start")
+	f.StringVar(&c.enabledPlugins, "enabled-plugins", "", "a comma-separated list of the plugins the datastore runs, or all for every plugin its image ships (default: the source's)")
 	f.StringVar(&c.serviceMemory, "service-memory", "", "memory in megabytes the datastore itself is told to use, such as a cache size or a heap (default: the source's)")
 	f.StringVarP(&c.shmSize, "shm-size", "s", "", "override shared memory size for the service docker container")
 	f.StringVar(&c.logDriver, "log-driver", "", "the docker logging driver to run the service container with (default: the daemon's own)")
@@ -169,6 +172,7 @@ func (c *CloneCommand) AutocompleteFlags() complete.Flags {
 			"--image-version":       complete.PredictAnything,
 			"--memory":              complete.PredictAnything,
 			"--service-memory":      complete.PredictAnything,
+			"--enabled-plugins":     complete.PredictAnything,
 			"--initial-network":     complete.PredictAnything,
 			"--password":            complete.PredictAnything,
 			"--post-create-network": complete.PredictAnything,
@@ -326,6 +330,7 @@ func (c *CloneCommand) run(flags *flag.FlagSet, arguments map[string]command.Arg
 		RestartPolicy:      changedString(flags, "restart", c.restart),
 		WaitTimeout:        changedString(flags, "wait-timeout", c.waitTimeout),
 		ServiceMemory:      changedString(flags, "service-memory", c.serviceMemory),
+		EnabledPlugins:     changedString(flags, "enabled-plugins", c.enabledPlugins),
 		ShmSize:            changedString(flags, "shm-size", c.shmSize),
 	}); err != nil {
 		logger.Error(internal.ErrorInput{Error: err})
