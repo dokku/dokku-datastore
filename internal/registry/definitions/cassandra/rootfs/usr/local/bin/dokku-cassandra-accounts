@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # dokku-cassandra-accounts manages the keyspaces and roles a cassandra service
-# holds beside its own, as the service's account. It runs beside the service,
-# sharing its network, so cqlsh and nodetool reach it on the loopback interface.
+# holds, as cassandra, the superuser cassandra makes for itself, with the
+# service's root password. It runs beside the service, sharing its network, so
+# cqlsh and nodetool reach it on the loopback interface.
 #
 #   create-user <user> <keyspaces>      a role that may log in, granted each keyspace
 #   destroy-user <user>
-#   change-password <user>              to NEW_PASSWORD
+#   change-password <user>              to NEW_PASSWORD, the superuser's included
 #   create-database <keyspace> <users>  a keyspace granted to each user
 #   destroy-database <keyspace>
 #
@@ -15,8 +16,9 @@
 # stdin rather than as arguments.
 set -eo pipefail
 
-USER_NAME="${DOKKU_CASSANDRA_USER:?}"
-PASSWORD="${DOKKU_CASSANDRA_PASSWORD:?}"
+# the service's own account, which is granted every keyspace when it is made
+SERVICE_USER="${DOKKU_CASSANDRA_USER:?}"
+ROOT_PASSWORD="${DOKKU_CASSANDRA_ROOT_PASSWORD:?}"
 
 # quotes a value as a cql string
 literal() {
@@ -30,12 +32,12 @@ identifier() {
   printf '"%s"' "$value"
 }
 
-# runs the statements on stdin as the service's account, with the password in a
+# runs the statements on stdin as the superuser, with the password in a
 # credentials file rather than on the command line
 cql() {
   declare credentials status=0
   credentials="$(mktemp -d)"
-  printf "[PlainTextAuthProvider]\nusername = %s\npassword = %s\n" "$USER_NAME" "$PASSWORD" >"$credentials/credentials"
+  printf "[PlainTextAuthProvider]\nusername = %s\npassword = %s\n" cassandra "$ROOT_PASSWORD" >"$credentials/credentials"
   chmod 600 "$credentials/credentials"
   HOME="$credentials" cqlsh --credentials "$credentials/credentials" --request-timeout 60 127.0.0.1 9042 || status=$?
   rm -rf "$credentials"
@@ -99,7 +101,7 @@ create_database() {
   {
     printf "CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};\n" "$(identifier "$keyspace")"
     for user in $2; do
-      [[ "$user" == "$USER_NAME" ]] && continue
+      [[ "$user" == "$SERVICE_USER" ]] && continue
       printf "GRANT ALL PERMISSIONS ON KEYSPACE %s TO %s;\n" "$(identifier "$keyspace")" "$(identifier "$user")"
     done
   } | cql

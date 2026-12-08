@@ -44,8 +44,10 @@ for _archive in sorted(glob.glob(os.path.join(LIB, "*.zip"))):
 from cassandra.auth import PlainTextAuthProvider  # noqa: E402
 from cassandra.cluster import Cluster  # noqa: E402
 
-USER = os.environ["DOKKU_CASSANDRA_USER"]
-PASSWORD = os.environ["DOKKU_CASSANDRA_PASSWORD"]
+# the superuser cassandra makes for itself, so that every keyspace can be read
+# and made whoever made it
+USER = "cassandra"
+PASSWORD = os.environ["DOKKU_CASSANDRA_ROOT_PASSWORD"]
 KEYSPACE = os.environ["DOKKU_CASSANDRA_KEYSPACE"]
 DATA = os.environ["DOKKU_CASSANDRA_DATA"]
 ALL_KEYSPACES = os.environ.get("DOKKU_CASSANDRA_ALL_KEYSPACES") == "true"

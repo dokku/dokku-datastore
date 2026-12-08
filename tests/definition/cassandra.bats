@@ -74,14 +74,32 @@ rewrite_manifest() {
   repack "$unpacked" "$2"
 }
 
-@test "($DEFINITION) the superuser cassandra makes for itself cannot log in" {
+@test "($DEFINITION) the superuser cassandra makes for itself only takes the root password" {
   run cassandra_cql cassandra cassandra "SELECT key FROM system.local;"
   assert_failure
   assert_output --partial "Bad credentials"
 
-  run cql "LIST ROLES;"
+  run cassandra_cql cassandra "$(cat "$(service_root)/ROOTPASSWORD")" "LIST ROLES;"
   assert_success
-  refute_line --regexp '^ *cassandra +\|'
+  assert_line --regexp '^ *cassandra +\| +True +\|'
+  assert_line --regexp "^ *$SERVICE +\| +False +\|"
+}
+
+@test "($DEFINITION) the service's account uses every keyspace and cannot read the accounts or manage roles" {
+  run cql "CREATE KEYSPACE IF NOT EXISTS gallery WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}; CREATE TABLE gallery.frames (id int PRIMARY KEY); DROP KEYSPACE gallery;"
+  assert_success
+  # the copy cassandra keeps of what it dropped, which the other tests check for
+  docker container exec "$(service_container)" nodetool clearsnapshot --all -- gallery
+
+  run cql "SELECT role FROM system_auth.roles;"
+  assert_failure
+  assert_output --partial "Unauthorized"
+  run cql "CREATE ROLE forger WITH PASSWORD = 'x' AND LOGIN = true;"
+  assert_failure
+  assert_output --partial "Unauthorized"
+  run cql "ALTER ROLE cassandra WITH PASSWORD = 'taken';"
+  assert_failure
+  assert_output --partial "Unauthorized"
 }
 
 @test "($DEFINITION) a user uses every keyspace and manages no roles" {

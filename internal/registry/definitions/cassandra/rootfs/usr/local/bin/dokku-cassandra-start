@@ -12,7 +12,9 @@
 # Cassandra makes a superuser named cassandra, with the password cassandra, the
 # first time it starts with password authentication. That first start is made on
 # the loopback interface and another port, so nothing outside the container can
-# reach the server until the service's own account has replaced it.
+# reach the server until the superuser has been given the service's root
+# password. The service's own account, which a linked app is given, can use
+# every keyspace but is not a superuser.
 #
 # Arguments are options for cassandra's jvm, given after the ones it is started
 # with so that they win.
@@ -127,10 +129,10 @@ cql_as() {
 }
 
 # the account and keyspace the service is created with, made on a server only
-# the container can reach. Each step can be run again, so a start that failed
-# part of the way is finished by the next one
+# the container can reach, and the superuser's password. Each step can be run
+# again, so a start that failed part of the way is finished by the next one
 bootstrap() {
-  declare pid user="$DOKKU_CASSANDRA_USER" password="$DOKKU_CASSANDRA_PASSWORD" waited=0 as=""
+  declare pid user="$DOKKU_CASSANDRA_USER" password="$DOKKU_CASSANDRA_PASSWORD" root="$DOKKU_CASSANDRA_ROOT_PASSWORD" waited=0 current="" output attempt
   echo "===> Creating the service's account and keyspace"
 
   # shellcheck disable=SC2086
@@ -143,16 +145,16 @@ bootstrap() {
     -D cassandra.skip_wait_for_gossip_to_settle=0 >/tmp/dokku-cassandra-bootstrap.log 2>&1 &
   pid=$!
 
-  while [[ -z "$as" ]]; do
+  while [[ -z "$current" ]]; do
     if ! kill -0 "$pid" 2>/dev/null; then
       cat /tmp/dokku-cassandra-bootstrap.log >&2
       echo "cassandra exited before the service's account could be made" >&2
       return 1
     fi
-    if QUIET=1 cql_as "$user" "$password" -e "SELECT key FROM system.local"; then
-      as="service"
+    if QUIET=1 cql_as cassandra "$root" -e "SELECT key FROM system.local"; then
+      current="$root"
     elif QUIET=1 cql_as cassandra cassandra -e "SELECT key FROM system.local"; then
-      as="default"
+      current="cassandra"
     elif [[ "$waited" -ge 300 ]]; then
       kill "$pid" || true
       echo "cassandra did not accept a login in $waited seconds" >&2
@@ -163,15 +165,31 @@ bootstrap() {
     fi
   done
 
-  if [[ "$as" == "default" ]]; then
-    printf "CREATE ROLE IF NOT EXISTS %s WITH PASSWORD = %s AND SUPERUSER = true AND LOGIN = true;\n" \
-      "$(identifier "$user")" "$(literal "$password")" | cql_as cassandra cassandra
-  fi
+  # the service's account may create, use and drop keyspaces, those made after
+  # it included, but not read the accounts cassandra keeps or manage roles
+  {
+    printf "CREATE ROLE IF NOT EXISTS %s WITH PASSWORD = %s AND SUPERUSER = false AND LOGIN = true;\n" \
+      "$(identifier "$user")" "$(literal "$password")"
+    printf "GRANT ALL PERMISSIONS ON ALL KEYSPACES TO %s;\n" "$(identifier "$user")"
+    printf "CREATE KEYSPACE IF NOT EXISTS %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};\n" \
+      "$(identifier "$DOKKU_CASSANDRA_KEYSPACE")"
+  } | cql_as cassandra "$current"
 
-  # the default superuser is only made when no role exists, so it does not come
-  # back once it is gone
-  printf "DROP ROLE IF EXISTS cassandra;\nCREATE KEYSPACE IF NOT EXISTS %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};\n" \
-    "$(identifier "$DOKKU_CASSANDRA_KEYSPACE")" | cql_as "$user" "$password"
+  # cassandra refuses to change a password it set in the last few seconds, which
+  # the one it made the superuser with may be, so the change is tried again
+  # until that has passed
+  if [[ "$current" != "$root" ]]; then
+    for attempt in $(seq 1 30); do
+      if output="$(printf "ALTER ROLE cassandra WITH PASSWORD = %s;\n" "$(literal "$root")" | cql_as cassandra cassandra 2>&1)"; then
+        break
+      fi
+      if [[ "$output" != *"can only be changed every"* ]] || [[ "$attempt" -eq 30 ]]; then
+        printf "%s\n" "$output" >&2
+        return 1
+      fi
+      sleep 1
+    done
+  fi
 
   # with a home of its own, so the history nodetool keeps is not left in the
   # container
@@ -193,8 +211,8 @@ main() {
     bootstrap
   fi
 
-  # only needed to make the account, which cassandra keeps from then on
-  unset DOKKU_CASSANDRA_PASSWORD
+  # only needed to make the accounts, which cassandra keeps from then on
+  unset DOKKU_CASSANDRA_PASSWORD DOKKU_CASSANDRA_ROOT_PASSWORD
 
   JVM_EXTRA_OPTS="$*"
   export JVM_EXTRA_OPTS

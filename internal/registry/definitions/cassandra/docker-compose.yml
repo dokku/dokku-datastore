@@ -9,11 +9,12 @@ services:
     command: ["dokku-cassandra-start"]
 
     environment:
-      # the account and keyspace the service is made with, the first time there
-      # is no data. From then on the account is kept by cassandra, and changed
-      # there
+      # the account and keyspace the service is made with, and the password of
+      # the superuser cassandra makes for itself, the first time there is no
+      # data. From then on both accounts are kept by cassandra, and changed there
       DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
       DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+      DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
       DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
 
       # the heap is the service memory when the service has one, and otherwise
@@ -68,7 +69,9 @@ x-dokku:
   # a keyspace is a database. Each user is granted every keyspace the service
   # holds and is not a superuser, so it cannot manage roles. Each runs beside
   # the service in its own image, so that a service made before a release
-  # changed the script is still managed with the new one
+  # changed the script is still managed with the new one, and logs in as the
+  # superuser cassandra makes for itself, the only account that may manage
+  # roles
   databases:
     create:
       mode: sidecar
@@ -76,20 +79,20 @@ x-dokku:
       exec: ["dokku-cassandra-accounts", "create-database", "{{ .Args.database }}", "{{ .Args.users }}"]
       env:
         DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-        DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
     destroy:
       mode: sidecar
       entrypoint: ""
       exec: ["dokku-cassandra-accounts", "destroy-database", "{{ .Args.database }}"]
       env:
         DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-        DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
 
   users:
     default: "{{ .ServiceName }}"
     secret: password
-    # the superuser cassandra makes for itself, which the service's account
-    # replaces when the service is created
+    # the superuser cassandra makes for itself, which the root password logs in
+    # as
     reserved: [cassandra]
     create:
       mode: sidecar
@@ -97,7 +100,7 @@ x-dokku:
       exec: ["dokku-cassandra-accounts", "create-user", "{{ .Args.user }}", "{{ .Args.databases }}"]
       env:
         DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-        DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
         NEW_PASSWORD: "{{ .NewSecret }}"
     destroy:
       mode: sidecar
@@ -105,14 +108,14 @@ x-dokku:
       exec: ["dokku-cassandra-accounts", "destroy-user", "{{ .Args.user }}"]
       env:
         DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-        DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
     change:
       mode: sidecar
       entrypoint: ""
       exec: ["dokku-cassandra-accounts", "change-password", "{{ .Args.user }}"]
       env:
         DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-        DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
         NEW_PASSWORD: "{{ .NewSecret }}"
 
   secrets:
@@ -122,14 +125,31 @@ x-dokku:
       env: SERVICE_PASSWORD
 
       # only read from the environment when the account is made, so cassandra
-      # is told the new one while it runs, by the account with the old one
+      # is told the new one while it runs, by the superuser
       change:
         mode: sidecar
         entrypoint: ""
         exec: ["dokku-cassandra-accounts", "change-password", "{{ .ServiceName }}"]
         env:
           DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-          DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+          DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+    # the password of cassandra, the superuser cassandra makes for itself. The
+    # service's account can use every keyspace but is not a superuser, so the
+    # url a linked app is given cannot manage roles. Changed the same way, by
+    # the superuser with the password it has now
+    root_password:
+      file: ROOTPASSWORD
+      length: 32
+      env: SERVICE_ROOT_PASSWORD
+      change:
+        mode: sidecar
+        entrypoint: ""
+        exec: ["dokku-cassandra-accounts", "change-password", "cassandra"]
+        env:
+          DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+          DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
           NEW_PASSWORD: "{{ .NewSecret }}"
 
   hooks:
@@ -216,7 +236,7 @@ x-dokku:
       exec: ["dokku-cassandra-data", "export"]
       env:
         DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-        DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
         DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
         DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
 
@@ -228,7 +248,7 @@ x-dokku:
         exec: ["dokku-cassandra-data", "export"]
         env:
           DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-          DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+          DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
           DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
           DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
           DOKKU_CASSANDRA_ALL_KEYSPACES: "true"
@@ -241,7 +261,7 @@ x-dokku:
       exec: ["dokku-cassandra-data", "import"]
       env:
         DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-        DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
         DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
         DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
 
@@ -255,7 +275,7 @@ x-dokku:
         exec: ["dokku-cassandra-data", "import"]
         env:
           DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-          DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+          DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
           DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
           DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
           DOKKU_CASSANDRA_ALL_KEYSPACES: "true"
@@ -269,7 +289,7 @@ x-dokku:
       exec: ["dokku-cassandra-data", "reset"]
       env:
         DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
-        DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
         DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
         DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
 

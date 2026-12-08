@@ -528,7 +528,7 @@ func TestCassandraEnvironment(t *testing.T) {
 					ServiceMemory: test.serviceMemory,
 					Target:        test.target,
 					Port:          map[string]int{"native": 9042},
-					Secret:        map[string]string{"password": "secret"},
+					Secret:        map[string]string{"password": "secret", "root_password": "root"},
 				},
 			})
 			if err != nil {

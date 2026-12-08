@@ -440,6 +440,40 @@ func TestCassandraMakesItsCertificateInAnImagePluginShips(t *testing.T) {
 	}
 }
 
+// Cassandra makes a superuser named cassandra with a password every copy of it
+// shares. It is kept as the service's root account with a generated password,
+// so that the account a linked app is given need not be a superuser, and every
+// account is changed while the server runs rather than by making it again.
+func TestCassandraKeepsItsSuperuserBehindARootPassword(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	cassandra, ok := loaded.Definition("cassandra")
+	if !ok {
+		t.Fatal("expected a cassandra definition")
+	}
+
+	root, ok := cassandra.Dokku.Secrets["root_password"]
+	if !ok {
+		t.Fatal("expected a root password to be generated")
+	}
+	if root.File != "ROOTPASSWORD" || root.Env != "SERVICE_ROOT_PASSWORD" || root.Length == 0 {
+		t.Errorf("expected a generated root password set with --root-password, got %+v", root)
+	}
+
+	for name, secret := range cassandra.Dokku.Secrets {
+		if !secret.Changeable() || secret.RestartsService() {
+			t.Errorf("expected the %s secret to be changed while the service runs", name)
+		}
+	}
+
+	if !slices.Contains(cassandra.Dokku.Users.Reserved, "cassandra") {
+		t.Error("expected the superuser's name to be reserved, so that no user takes it")
+	}
+}
+
 // The bash plugin downloads a dump tool into the running container on every
 // export and import, from a branch rather than a tag.
 func TestCouchdbFetchesNothingAtRuntime(t *testing.T) {
