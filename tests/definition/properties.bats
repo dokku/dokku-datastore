@@ -183,10 +183,10 @@ skip_unless_log_is_capped() {
   skip_unless_log_is_capped
 
   # a cap only this plugin would ask for, so that finding it gone means the
-  # plugin stopped asking rather than that the daemon never had one
+  # plugin stopped asking rather than that the daemon never had one. The cap is
+  # only set, not built into a container, since what the next build is given is
+  # read from the setting alone
   run "$BIN" set "$PLUGIN" "$SERVICE" log-opt max-size=15m
-  assert_success
-  run rebuild_service
   assert_success
 
   run "$BIN" set "$PLUGIN" "$SERVICE" log-opt max-size=unlimited
