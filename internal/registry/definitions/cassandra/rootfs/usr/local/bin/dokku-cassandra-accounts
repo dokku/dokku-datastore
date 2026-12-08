@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# dokku-cassandra-accounts manages the keyspaces and roles a cassandra service
+# holds, as cassandra, the superuser cassandra makes for itself, with the
+# service's root password. It runs beside the service, sharing its network, so
+# cqlsh and nodetool reach it on the loopback interface.
+#
+#   create-user <user> <keyspaces>      a role that may log in, granted each keyspace
+#   destroy-user <user>
+#   change-password <user>              to NEW_PASSWORD, the superuser's included
+#   create-database <keyspace> <users>  a keyspace granted to each user
+#   destroy-database <keyspace>
+#
+# A role made here is not a superuser, so it can use the keyspaces it is granted
+# and cannot manage roles. Names are checked before they get here and are quoted
+# as identifiers, and passwords are quoted as strings and passed to cqlsh on
+# stdin rather than as arguments.
+set -eo pipefail
+
+# the service's own account, which is granted every keyspace when it is made
+SERVICE_USER="${DOKKU_CASSANDRA_USER:?}"
+ROOT_PASSWORD="${DOKKU_CASSANDRA_ROOT_PASSWORD:?}"
+
+# quotes a value as a cql string
+literal() {
+  declare value="${1//\'/\'\'}"
+  printf "'%s'" "$value"
+}
+
+# quotes a name as a cql identifier
+identifier() {
+  declare value="${1//\"/\"\"}"
+  printf '"%s"' "$value"
+}
+
+# runs the statements on stdin as the superuser, with the password in a
+# credentials file rather than on the command line
+cql() {
+  declare credentials status=0
+  credentials="$(mktemp -d)"
+  printf "[PlainTextAuthProvider]\nusername = %s\npassword = %s\n" cassandra "$ROOT_PASSWORD" >"$credentials/credentials"
+  chmod 600 "$credentials/credentials"
+  HOME="$credentials" cqlsh --credentials "$credentials/credentials" --request-timeout 60 127.0.0.1 9042 || status=$?
+  rm -rf "$credentials"
+  return "$status"
+}
+
+# a drop leaves a snapshot of what it dropped behind, which would keep the data
+# on disk after it was deleted. Only the snapshots cassandra takes of a drop are
+# cleared, so one the operator took is kept
+clear_dropped() {
+  declare keyspace="$1" tag
+  while read -r tag; do
+    [[ -n "$tag" ]] || continue
+    nodetool clearsnapshot -t "$tag" -- "$keyspace" >/dev/null
+  done < <(nodetool listsnapshots 2>/dev/null | awk -v keyspace="$keyspace" '$2 == keyspace && $1 ~ /^dropped-/ { print $1 }' | sort -u)
+}
+
+create_user() {
+  declare user="$1" keyspace
+  {
+    printf "CREATE ROLE %s WITH PASSWORD = %s AND LOGIN = true AND SUPERUSER = false;\n" "$(identifier "$user")" "$(literal "${NEW_PASSWORD:?}")"
+    for keyspace in $2; do
+      printf "GRANT ALL PERMISSIONS ON KEYSPACE %s TO %s;\n" "$(identifier "$keyspace")" "$(identifier "$user")"
+    done
+  } | cql
+}
+
+# cassandra keeps a login it has checked for a short while, which would let the
+# role in until it expires, so the caches are cleared once it is gone
+destroy_user() {
+  printf "DROP ROLE %s;\n" "$(identifier "$1")" | cql
+  nodetool invalidatecredentialscache >/dev/null
+  nodetool invalidaterolescache >/dev/null
+}
+
+# cassandra refuses to change a password it set in the last few seconds, which
+# a password set just after the role was made, or set twice in a row, runs into.
+# The change is tried again until that has passed rather than failing.
+#
+# cassandra also keeps a login it has checked for a short while, so the old
+# password would still be taken until it expires. The cache is cleared so that
+# it is refused as soon as the new one is set
+change_password() {
+  declare statement output attempt
+  statement="$(printf "ALTER ROLE %s WITH PASSWORD = %s;" "$(identifier "$1")" "$(literal "${NEW_PASSWORD:?}")")"
+  for attempt in $(seq 1 30); do
+    if output="$(echo "$statement" | cql 2>&1)"; then
+      nodetool invalidatecredentialscache >/dev/null
+      return 0
+    fi
+    if [[ "$output" != *"can only be changed every"* ]] || [[ "$attempt" -eq 30 ]]; then
+      printf "%s\n" "$output" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+create_database() {
+  declare keyspace="$1" user
+  {
+    printf "CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};\n" "$(identifier "$keyspace")"
+    for user in $2; do
+      [[ "$user" == "$SERVICE_USER" ]] && continue
+      printf "GRANT ALL PERMISSIONS ON KEYSPACE %s TO %s;\n" "$(identifier "$keyspace")" "$(identifier "$user")"
+    done
+  } | cql
+}
+
+# the grants on a keyspace go with it
+destroy_database() {
+  printf "DROP KEYSPACE %s;\n" "$(identifier "$1")" | cql
+  clear_dropped "$1"
+}
+
+main() {
+  declare action="${1:?usage: $0 <action> <name> [<names>]}"
+  shift
+  case "$action" in
+  create-user) create_user "${1:?}" "$2" ;;
+  destroy-user) destroy_user "${1:?}" ;;
+  change-password) change_password "${1:?}" ;;
+  create-database) create_database "${1:?}" "$2" ;;
+  destroy-database) destroy_database "${1:?}" ;;
+  *)
+    echo "unknown action $action" >&2
+    exit 1
+    ;;
+  esac
+}
+
+main "$@"

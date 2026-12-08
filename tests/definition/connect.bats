@@ -16,6 +16,10 @@ redis | valkey)
   STATEMENT="ECHO streamed"
   EXPECTED="streamed"
   ;;
+cassandra)
+  STATEMENT="SELECT key FROM system.local;"
+  EXPECTED="local"
+  ;;
 mongo)
   STATEMENT="print('streamed')"
   EXPECTED="streamed"

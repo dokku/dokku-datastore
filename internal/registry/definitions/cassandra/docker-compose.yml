@@ -1,0 +1,340 @@
+---
+services:
+  cassandra:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # seeds the configuration, makes the service's account and keyspace the
+    # first time there is no data, then hands over to the image's entrypoint.
+    # Config options are options for cassandra's jvm, such as -XX:+UseZGC
+    command: ["dokku-cassandra-start"]
+
+    environment:
+      # the account and keyspace the service is made with, and the password of
+      # the superuser cassandra makes for itself, the first time there is no
+      # data. From then on both accounts are kept by cassandra, and changed there
+      DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+      DOKKU_CASSANDRA_PASSWORD: "{{ .Secret.password }}"
+      DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+      DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
+
+      # the heap is the service memory when the service has one, and otherwise
+      # half the memory limit. With neither it is held to 1024m
+      DOKKU_CASSANDRA_MEMORY: "{{ .Memory }}"
+      DOKKU_CASSANDRA_SERVICE_MEMORY: "{{ .ServiceMemory }}"
+
+      # where each volume is mounted, so that each follows a moved one. The
+      # image's scripts read the configuration from CASSANDRA_CONF
+      CASSANDRA_CONF: "{{ .Target.config }}"
+      DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
+      DOKKU_CASSANDRA_CERTS: "{{ .Target.certs }}"
+
+    volumes:
+      # the sstables, commit log, hints and caches, which cassandra keeps below
+      # the storage directory the start script names
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /var/lib/cassandra
+      # cassandra.yaml and the rest of the configuration directory, seeded from
+      # the image's own
+      - type: bind
+        source: "{{ .HostRoot }}/config"
+        target: /etc/dokku-cassandra
+      - type: bind
+        source: "{{ .HostRoot }}/certs"
+        target: /certs
+
+    # plain and tls connections share the native transport port
+    ports:
+      - name: native
+        target: 9042
+        primary: true
+
+x-dokku:
+  plugin: cassandra
+  title: Cassandra
+  scheme: cassandra
+  alias: CASSANDRA
+
+  dsn: "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}/{{ .Database }}"
+  wait: native
+
+  # a jvm, which the first time runs a server of its own to make the service's
+  # account before it starts the one clients reach
+  wait_timeout: 180
+
+  # the heap is fixed when the jvm starts, so there is no change to declare and
+  # a new size waits for the container to be made again
+  service_memory: {}
+
+  # a keyspace is a database. Each user is granted every keyspace the service
+  # holds and is not a superuser, so it cannot manage roles. Each runs beside
+  # the service in its own image, so that a service made before a release
+  # changed the script is still managed with the new one, and logs in as the
+  # superuser cassandra makes for itself, the only account that may manage
+  # roles
+  databases:
+    create:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-cassandra-accounts", "create-database", "{{ .Args.database }}", "{{ .Args.users }}"]
+      env:
+        DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+    destroy:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-cassandra-accounts", "destroy-database", "{{ .Args.database }}"]
+      env:
+        DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+
+  users:
+    default: "{{ .ServiceName }}"
+    secret: password
+    # the superuser cassandra makes for itself, which the root password logs in
+    # as
+    reserved: [cassandra]
+    create:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-cassandra-accounts", "create-user", "{{ .Args.user }}", "{{ .Args.databases }}"]
+      env:
+        DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+    destroy:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-cassandra-accounts", "destroy-user", "{{ .Args.user }}"]
+      env:
+        DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+    change:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-cassandra-accounts", "change-password", "{{ .Args.user }}"]
+      env:
+        DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 32
+      env: SERVICE_PASSWORD
+
+      # only read from the environment when the account is made, so cassandra
+      # is told the new one while it runs, by the superuser
+      change:
+        mode: sidecar
+        entrypoint: ""
+        exec: ["dokku-cassandra-accounts", "change-password", "{{ .ServiceName }}"]
+        env:
+          DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+          DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+    # the password of cassandra, the superuser cassandra makes for itself. The
+    # service's account can use every keyspace but is not a superuser, so the
+    # url a linked app is given cannot manage roles. Changed the same way, by
+    # the superuser with the password it has now
+    root_password:
+      file: ROOTPASSWORD
+      length: 32
+      env: SERVICE_ROOT_PASSWORD
+      change:
+        mode: sidecar
+        entrypoint: ""
+        exec: ["dokku-cassandra-accounts", "change-password", "cassandra"]
+        env:
+          DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+          DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    pre_create:
+      # the certificate, made before the service runs rather than after. It is
+      # left alone once it exists, so a service keeps the identity it was
+      # created with rather than being given a new one each time its container
+      # is remade. The directory holding it stays with dokku, so destroy can
+      # still unlink what is inside it.
+      #
+      # made in the image the plugin ships dumps to s3 with, since cassandra's
+      # own ships no openssl, so that a host pulls no image it would not
+      # already have. The start script hands the rest of the service's files
+      # to cassandra, wherever their volumes are mounted
+      image: dokku/s3backup:0.20.0
+      user: "0"
+      entrypoint: ""
+      volumes:
+        - type: bind
+          source: "{{ .HostRoot }}/certs"
+          target: /certs
+      exec:
+        - sh
+        - -c
+        - >-
+          (test -f /certs/server.key ||
+          openssl req -new -newkey rsa:4096 -x509 -days 365000 -nodes
+          -out /certs/server.crt -keyout /certs/server.key -batch >/dev/null 2>&1) &&
+          chown 999:999 /certs/server.key /certs/server.crt &&
+          chmod 600 /certs/server.key && chmod 644 /certs/server.crt
+
+  # the certificate the server was started with, so that a client off the host
+  # can verify it is talking to this service. Read from the running container
+  # rather than the host, which keeps it following a moved certs volume
+  custom_commands:
+    certificate:
+      description: print the certificate the {{.Title}} service encrypts connections with
+      documentation: |
+        print the certificate the {{.Title}} service encrypts connections with
+        > NOTE: the service must be running
+        dokku {{.Command "certificate"}} lollipop
+        save it to verify the server from a client off the host
+        dokku {{.Command "certificate"}} lollipop > server.crt
+      exec: ["cat", "{{ .Target.certs }}/server.crt"]
+
+  # the system keyspaces cassandra keeps for itself
+  reserved_names:
+    - system
+    - system_auth
+    - system_distributed
+    - system_schema
+    - system_traces
+    - system_views
+    - system_virtual_schema
+
+  commands:
+    # cqlsh logs in from a credentials file, so the password is not on its
+    # command line. It reads statements from stdin without a terminal, and
+    # answers each as it comes
+    connect:
+      exec:
+        - bash
+        - -c
+        - |
+          set -e
+          credentials="$(mktemp -d)"
+          trap 'rm -rf "$credentials"' EXIT
+          printf "[PlainTextAuthProvider]\nusername = %s\npassword = %s\n" "$DOKKU_CASSANDRA_CONNECT_USER" "$DOKKU_CASSANDRA_CONNECT_PASSWORD" >"$credentials/credentials"
+          chmod 600 "$credentials/credentials"
+          HOME="$credentials" cqlsh --credentials "$credentials/credentials" --keyspace "$1" 127.0.0.1 9042
+        - dokku-cassandra-connect
+        - "{{ .Database }}"
+      env:
+        DOKKU_CASSANDRA_CONNECT_USER: "{{ .Username }}"
+        DOKKU_CASSANDRA_CONNECT_PASSWORD: "{{ .Password }}"
+
+    # each runs beside the service with its volumes, as cassandra's own user,
+    # so that nodetool reaches the server on the loopback interface and the
+    # snapshots it takes can be read and loaded where the server keeps them
+    export:
+      mode: sidecar
+      entrypoint: ""
+      user: "999"
+      exec: ["dokku-cassandra-data", "export"]
+      env:
+        DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+        DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
+        DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
+
+      # every keyspace but the ones cassandra keeps for itself
+      all_databases:
+        mode: sidecar
+        entrypoint: ""
+        user: "999"
+        exec: ["dokku-cassandra-data", "export"]
+        env:
+          DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+          DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+          DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
+          DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
+          DOKKU_CASSANDRA_ALL_KEYSPACES: "true"
+
+    import:
+      mode: sidecar
+      entrypoint: ""
+      user: "999"
+      stdin: true
+      exec: ["dokku-cassandra-data", "import"]
+      env:
+        DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+        DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
+        DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
+
+      # each keyspace in the dump replaces the one of the same name, and one the
+      # service does not hold is made as the dump declares it
+      all_databases:
+        mode: sidecar
+        entrypoint: ""
+        user: "999"
+        stdin: true
+        exec: ["dokku-cassandra-data", "import"]
+        env:
+          DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+          DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+          DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
+          DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
+          DOKKU_CASSANDRA_ALL_KEYSPACES: "true"
+
+    # every table, view, type, function and aggregate in the keyspace, which is
+    # kept along with the grants on it
+    reset:
+      mode: sidecar
+      entrypoint: ""
+      user: "999"
+      exec: ["dokku-cassandra-data", "reset"]
+      env:
+        DOKKU_CASSANDRA_USER: "{{ .ServiceName }}"
+        DOKKU_CASSANDRA_ROOT_PASSWORD: "{{ .Secret.root_password }}"
+        DOKKU_CASSANDRA_KEYSPACE: "{{ .Database }}"
+        DOKKU_CASSANDRA_DATA: "{{ .Target.data }}"
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Connecting a client
+      body: |
+        the url names the keyspace an app is linked to, which is made with replication for a single server.
+        most {{.Title}} drivers do not read their settings from a url, so an app takes the host, port, user, password and keyspace out of it.
+
+    - title: Connecting from outside the host
+      body: |
+        {{.Title}} tells a driver the address of the container it runs in, which a client on another machine cannot reach.
+        a driver that moves onto that address rather than staying on the one it connected to fails once the service is exposed.
+        turn off the driver's discovery of other hosts, such as 'DisableInitialHostLookup' in gocql.
+
+    - title: Encrypting connections with TLS
+      body: |
+        every {{.Title}} service is created with a self-signed certificate, and serves tls on the same port as plain connections.
+        a client asks for an encrypted connection by turning on ssl in its driver, so a linked app keeps the dsn it was given.
+        to check that the client is talking to this service, save its certificate and have the client verify the server with it.
+        the certificate names no host, so the client verifies it against the certificate rather than against the hostname it connects to:
+        dokku {{.Command "certificate"}} lollipop > server.crt
+        to use a certificate of your own, write it and its key over the ones the service was created with as root, and restart the service.
+        writing over the files rather than replacing them keeps the owner and mode the server needs to read its key:
+            sudo sh -c 'cat server.crt > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.crt'
+            sudo sh -c 'cat server.key > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.key'
+        dokku {{.Command "restart"}} lollipop
+
+    - title: Configuring the server
+      body: |
+        the server's configuration is kept in '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/config', seeded from the image's own.
+        a file is copied in only when it is missing, so a change to one is kept, and a file a new release adds is picked up.
+        the settings that turn on passwords and tls are written into 'cassandra.yaml' when it is created, and are not rewritten.
+        the image rewrites 'listen_address', 'broadcast_address', 'broadcast_rpc_address' and 'seeds' each time the service starts.
+        config options are options for the server's jvm, given after the ones the service is started with:
+        dokku {{.Command "create"}} lollipop --config-options "-XX:+UseZGC"
+
+    - title: What an export holds
+      body: |
+        an export holds every table in the keyspace as the server stores it, with the write time and ttl of each row, along with its types, functions, aggregates, indexes and materialized views.
+        users and grants are left out.
+        an export can be imported into a service on the same release of {{.Title}} or a newer one, and not into an older one.
+        an import replaces everything in the keyspace, and the indexes and materialized views are built again from the data.
+        it keeps a copy of the data while it runs, and puts that back if the import fails.
+        dokku {{.Command "export"}} lollipop > data.dump
+        dokku {{.Command "import"}} lollipop < data.dump
