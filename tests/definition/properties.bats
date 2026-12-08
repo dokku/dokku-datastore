@@ -170,10 +170,9 @@ skip_unless_log_is_capped() {
   assert_output --partial "max-size:15m"
   assert_output --partial "max-file:3"
 
-  # and back to what every other check expects of this service
+  # and back to what every other check expects of this service. Left for the
+  # next rebuild to reach the container, since nothing looks at it before then
   run "$BIN" set "$PLUGIN" "$SERVICE" log-opt
-  assert_success
-  run rebuild_service
   assert_success
 }
 
@@ -199,10 +198,9 @@ skip_unless_log_is_capped() {
   assert_success
   refute_output --partial "max-size:15m"
 
-  # and back to what every other check expects of this service
+  # and back to what every other check expects of this service. Left for the
+  # next rebuild to reach the container, since nothing looks at it before then
   run "$BIN" set "$PLUGIN" "$SERVICE" log-opt
-  assert_success
-  run rebuild_service
   assert_success
 }
 
@@ -664,10 +662,9 @@ skip_unless_log_is_capped() {
     ;;
   esac
 
-  # and back to what every other check expects of this service
+  # and back to what every other check expects of this service. Left for the
+  # next rebuild to reach the container, since nothing looks at it before then
   run "$BIN" set "$PLUGIN" "$SERVICE" service-memory "$before"
-  assert_success
-  run rebuild_service
   assert_success
 }
 
@@ -710,10 +707,9 @@ skip_unless_log_is_capped() {
   assert_success
   assert_output "$((128 * 1024 * 1024))"
 
-  # and back to what every other check expects of this service
+  # and back to what every other check expects of this service. Left for the
+  # next rebuild to reach the container, since nothing looks at it before then
   run "$BIN" set "$PLUGIN" "$SERVICE" service-memory
-  assert_success
-  run rebuild_service
   assert_success
 }
 
@@ -1059,10 +1055,9 @@ skip_unless_log_is_capped() {
     assert_stderr --partial "$source/missing does not exist"
   fi
 
+  # left for the next rebuild to take away, since the mounts the next check
+  # makes are at other targets
   run --separate-stderr "$BIN" unmount --all "$PLUGIN" "$SERVICE"
-  assert_success
-
-  run rebuild_service
   assert_success
 }
 
