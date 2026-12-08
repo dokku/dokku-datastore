@@ -113,7 +113,7 @@ logs_in() {
   # run in a container of its own, at the address a linked app uses, since the
   # loopback interface of the service's takes no password
   kafka:password)
-    docker container run --rm --add-host "dokku-kafka-$SERVICE:$(container_ip)" --env "KAFKA_HEAP_OPTS=-Xmx128m" \
+    docker container run --rm --add-host "dokku-kafka-$SERVICE:$(container_ip)" --env "KAFKA_HEAP_OPTS=-Xmx128m" --env "KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Djava.awt.headless=true" \
       --entrypoint bash "$IMAGE:$IMAGE_VERSION" -c '
         printf "%s\n" security.protocol=SASL_PLAINTEXT sasl.mechanism=SCRAM-SHA-512 \
           "sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username=\"$1\" password=\"$2\";" >/tmp/client

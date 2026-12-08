@@ -21,11 +21,12 @@ setup() {
 }
 
 # one of kafka's own tools, run in the service's container against the interface
-# that takes no password
+# that takes no password. Each is a jvm of its own, started with the options
+# that make a short lived one start fastest
 tool() {
   local name="$1"
   shift
-  docker container exec -i --env KAFKA_HEAP_OPTS=-Xmx128m "$(service_container)" \
+  docker container exec -i --env KAFKA_HEAP_OPTS=-Xmx128m --env "KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Djava.awt.headless=true" "$(service_container)" \
     "/opt/kafka/bin/$name.sh" --bootstrap-server 127.0.0.1:9095 "$@"
 }
 
@@ -34,7 +35,7 @@ tool() {
 tool_as() {
   local user="$1" password="$2" address="$3" name="$4"
   shift 4
-  docker container run --rm -i --network host --env KAFKA_HEAP_OPTS=-Xmx128m --entrypoint bash "$IMAGE:$IMAGE_VERSION" -c '
+  docker container run --rm -i --network host --env KAFKA_HEAP_OPTS=-Xmx128m --env "KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Djava.awt.headless=true" --entrypoint bash "$IMAGE:$IMAGE_VERSION" -c '
     printf "%s\n" security.protocol=SASL_PLAINTEXT sasl.mechanism=SCRAM-SHA-512 \
       "sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username=\"$1\" password=\"$2\";" >/tmp/client
     address="$3" name="$4"
@@ -51,7 +52,7 @@ import_dump() {
 # ends
 message_count() {
   # shellcheck disable=SC2016
-  docker container exec --env KAFKA_HEAP_OPTS=-Xmx128m "$(service_container)" bash -c '
+  docker container exec --env KAFKA_HEAP_OPTS=-Xmx128m --env "KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Djava.awt.headless=true" "$(service_container)" bash -c '
     /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server 127.0.0.1:9095 --topic "$1" --time -2 | sed "s/^/earliest:/"
     /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server 127.0.0.1:9095 --topic "$1" --time -1 | sed "s/^/latest:/"
   ' _ "$1" | awk -F: '$1 == "earliest" { start[$3] = $4 } $1 == "latest" { end[$3] = $4 } END { for (p in end) n += end[p] - start[p]; print n + 0 }'
@@ -209,7 +210,7 @@ positions() {
   run "$(probe_path)" write "$SERVICE"
   assert_success
 
-  docker container exec -d --env KAFKA_HEAP_OPTS=-Xmx128m "$(service_container)" \
+  docker container exec -d --env KAFKA_HEAP_OPTS=-Xmx128m --env "KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Djava.awt.headless=true" "$(service_container)" \
     /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9095 --topic probe --group watchers --timeout-ms 45000
   local _
   for _ in $(seq 1 30); do
