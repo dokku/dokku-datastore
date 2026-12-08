@@ -47,10 +47,26 @@ import_dump() {
   "$BIN" import "$PLUGIN" "$SERVICE" <"$1"
 }
 
+# how many messages a topic holds, from where each of its partitions starts and
+# ends
+message_count() {
+  # shellcheck disable=SC2016
+  docker container exec --env KAFKA_HEAP_OPTS=-Xmx128m "$(service_container)" bash -c '
+    /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server 127.0.0.1:9095 --topic "$1" --time -2 | sed "s/^/earliest:/"
+    /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server 127.0.0.1:9095 --topic "$1" --time -1 | sed "s/^/latest:/"
+  ' _ "$1" | awk -F: '$1 == "earliest" { start[$3] = $4 } $1 == "latest" { end[$3] = $4 } END { for (p in end) n += end[p] - start[p]; print n + 0 }'
+}
+
 # every message of a topic, with everything about each that an import keeps. Its
-# time is kept whichever of the producer and the server gave it that
+# time is kept whichever of the producer and the server gave it that. The
+# consumer stops once it has read as many as the topic holds, rather than
+# waiting out the timeout with nothing more to read, and a message the topic
+# should not hold still counts, so it still shows up
 messages() {
-  tool kafka-console-consumer --topic "$1" --from-beginning --timeout-ms 8000 \
+  local count
+  count="$(message_count "$1")"
+  [[ "$count" -gt 0 ]] || return 0
+  tool kafka-console-consumer --topic "$1" --from-beginning --max-messages "$count" --timeout-ms 8000 \
     --formatter-property print.partition=true --formatter-property print.timestamp=true \
     --formatter-property print.headers=true --formatter-property print.key=true \
     --formatter-property null.literal=NULL 2>/dev/null |
@@ -209,7 +225,9 @@ positions() {
   assert_success
   assert_output "known"
 
-  # and it goes through once the group is gone
+  # and it goes through once the group is gone. The consumer is stopped rather
+  # than left to time out, and leaves the group as it closes
+  docker container exec "$(service_container)" pkill -f "group watchers"
   for _ in $(seq 1 60); do
     tool kafka-consumer-groups --describe --group watchers --state 2>/dev/null | grep -q Empty && break
     sleep 1
