@@ -5,6 +5,10 @@
 
 load ../test_helper
 
+# a second name for the recorded image while it is removed, which keeps its
+# layers on the host so that fetching it again downloads nothing
+KEPT_IMAGE="dokku-datastore-test/kept:versions"
+
 setup_file() {
   datastore_setup_file
   create_service "$SERVICE"
@@ -17,6 +21,7 @@ setup_file() {
 teardown_file() {
   datastore_teardown_file "$SERVICE"
   untag_custom_image
+  docker image rm "$KEPT_IMAGE" >/dev/null 2>/dev/null || true
 }
 
 setup() {
@@ -98,7 +103,9 @@ setup() {
   assert_success
 
   # the container is gone by now, so the image can go too. Skipped rather than
-  # forced if anything else on the host still holds it.
+  # forced if anything else on the host still holds it. Its layers are kept
+  # under a second name, so fetching it again downloads nothing
+  docker image tag "$RECORDED" "$KEPT_IMAGE"
   if ! docker image rm --force "$RECORDED" >/dev/null 2>/dev/null || docker image inspect "$RECORDED" >/dev/null 2>/dev/null; then
     run "$BIN" start "$PLUGIN" "$SERVICE"
     assert_success
