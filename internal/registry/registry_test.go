@@ -3467,6 +3467,26 @@ func TestDatabasesAndUsersAreTheSameWhereTheDatastoreIs(t *testing.T) {
 	}
 }
 
+// Elasticsearch 9 writes its deprecation warnings into an index of its own, and
+// one stopped soon after it starts waits for that for longer than docker gives
+// it, so every stop ended in a kill. It is turned off in the environment rather
+// than in the config file, which only a new service is given.
+func TestElasticsearch9DoesNotIndexItsDeprecationWarnings(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	elasticsearch, ok := loaded.Definition("elasticsearch-9")
+	if !ok {
+		t.Fatal("expected an elasticsearch-9 definition")
+	}
+
+	if actual := elasticsearch.Service.Environment["cluster.deprecation_indexing.enabled"]; actual != "false" {
+		t.Errorf("expected deprecation indexing to be turned off, got %q", actual)
+	}
+}
+
 // The omnisci image starts its server through a shell, which never passes a
 // stop on, so every stop ended in a kill once docker stopped waiting. The
 // definition runs the image's own script directly, which shuts the server down.
