@@ -3466,3 +3466,23 @@ func TestDatabasesAndUsersAreTheSameWhereTheDatastoreIs(t *testing.T) {
 		t.Error("expected mysql to change a user's password as it changes its own")
 	}
 }
+
+// The omnisci image starts its server through a shell, which never passes a
+// stop on, so every stop ended in a kill once docker stopped waiting. The
+// definition runs the image's own script directly, which shuts the server down.
+func TestOmnisciIsStartedWithoutAShell(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	omnisci, ok := loaded.Definition("omnisci")
+	if !ok {
+		t.Fatal("expected an omnisci definition")
+	}
+
+	command := omnisci.Service.Command
+	if len(command) == 0 || command[0] != "/omnisci/startomnisci" {
+		t.Errorf("expected the image's start script to be run directly, got %q", command)
+	}
+}
