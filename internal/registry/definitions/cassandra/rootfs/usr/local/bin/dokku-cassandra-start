@@ -135,6 +135,10 @@ bootstrap() {
   declare pid user="$DOKKU_CASSANDRA_USER" password="$DOKKU_CASSANDRA_PASSWORD" root="$DOKKU_CASSANDRA_ROOT_PASSWORD" waited=0 current="" output attempt
   echo "===> Creating the service's account and keyspace"
 
+  # a node that has never chosen its tokens waits for the ring delay, 30 seconds
+  # by default, to hear from the other nodes before it does. A service is a
+  # node of its own with nothing to hear from, so it does not wait. The tokens
+  # are kept, so the server started afterwards never waits either
   # shellcheck disable=SC2086
   gosu cassandra cassandra -f \
     -D "cassandra.storagedir=$DATA" \
@@ -142,6 +146,7 @@ bootstrap() {
     -D "cassandra.settings.native_transport_port=$BOOTSTRAP_PORT" \
     -D cassandra.settings.rpc_address=127.0.0.1 \
     -D cassandra.superuser_setup_delay_ms=0 \
+    -D cassandra.ring_delay_ms=0 \
     -D cassandra.skip_wait_for_gossip_to_settle=0 >/tmp/dokku-cassandra-bootstrap.log 2>&1 &
   pid=$!
 
