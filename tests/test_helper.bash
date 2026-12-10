@@ -360,6 +360,34 @@ service_container() {
   echo "dokku.$PLUGIN.${1:-$SERVICE}"
 }
 
+# the probe the plugin waits on a service with, which the tests reach the
+# service with from another container
+# shellcheck disable=SC2034
+WAIT_IMAGE="$(awk -F'"' '/WaitImage *=/ { print $2; exit }' "$REPO_ROOT/internal/hostenv/hostenv.go")"
+
+# the port the plugin waits on the service at. The tests reach the service on
+# it rather than on the port its url names, which for graphite is statsd over
+# udp, where there is no connection to make.
+service_wait_port() {
+  local name
+  name="$(awk '/^  wait:/ { print $2; exit }' "$DEFINITION_ROOT/docker-compose.yml")"
+  awk -v name="$name" '
+    $1 == "-" && $2 == "name:" { found = ($3 == name); next }
+    found && $1 == "target:" { print $2; exit }
+  ' "$DEFINITION_ROOT/docker-compose.yml"
+}
+
+# how long, in seconds, the definition gives its service to become ready,
+# never less than the probe's own 15
+service_wait_timeout() {
+  local timeout
+  timeout="$(awk '/^  wait_timeout:/ { print $2; exit }' "$DEFINITION_ROOT/docker-compose.yml")"
+  if [[ -z "$timeout" ]] || ((timeout < 15)); then
+    timeout=15
+  fi
+  echo "$timeout"
+}
+
 # the service container's id, which changes only when it is made again
 service_id() {
   container_inspect "$(service_container)" '{{ .Id }}'

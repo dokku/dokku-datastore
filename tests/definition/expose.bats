@@ -5,6 +5,9 @@
 # container linked to one that is not running, which is how an exposed service
 # used to fail to come back after a stop and a start, and docker 29 no longer
 # hands a linked container the environment the ambassador found the service by.
+# A service on the default bridge shares a network of its own with its
+# ambassador, which reaches it there by name rather than by an address docker
+# hands out again whenever it starts the service after a reboot.
 
 load ../test_helper
 
@@ -35,12 +38,21 @@ setup() {
   # an internal network the service is put on the way a link puts it on one
   INTERNAL_NETWORK="$(service_container).ci-expose-app"
 
+  # the network the service and its ambassador share
+  AMBASSADOR_NETWORK="$(service_container).ambassador.network"
+
+  # a container that takes the address the service had, so docker hands it
+  # another one
+  SQUATTER="$(service_container).ci-squatter"
+
   # the image the ambassador is made from when nothing says otherwise, read from
   # the source rather than repeated here so a bump cannot leave this behind
   DEFAULT_AMBASSADOR_IMAGE="$(awk -F'"' '/DefaultAmbassadorImage = / { print $2; exit }' "$REPO_ROOT/internal/hostenv/hostenv.go")"
 }
 
 teardown() {
+  docker container rm --force "$SQUATTER" >/dev/null 2>/dev/null || true
+
   # a failed test can leave the service on the internal network, or the plugin
   # told to make its ambassador from another image, which every later test
   # would find
@@ -92,18 +104,47 @@ assert_ambassador() {
   assert_protocols "$step"
 }
 
-# the ambassador is on the network the service container was made on, which is
-# the default bridge here, and on nothing else. Docker publishes no ports from a
-# container whose only network is internal, so one on a link network reports
-# its ports as published while nothing listens on them
+# the ambassador is on a network the service shares with it and nothing else,
+# and on nothing else itself, and dials the service there by name. Docker
+# publishes no ports from a container whose only network is internal, so one on
+# a link network reports its ports as published while nothing listens on them.
+# The default bridge has no dns, so one on it dials the service by an address
+# docker hands out again whenever it starts the service
 assert_ambassador_network() {
-  local step="$1" label networks
+  local step="$1" label networks internal attached target
   label="$(container_inspect "$AMBASSADOR" '{{ index .Config.Labels "dokku.ambassador.network" }}')"
-  [[ "$label" == "bridge" ]] || fail "$step: expected the ambassador to record the bridge network, got '$label'"
+  [[ "$label" == "$AMBASSADOR_NETWORK" ]] || fail "$step: expected the ambassador to record the $AMBASSADOR_NETWORK network, got '$label'"
 
   # shellcheck disable=SC2016
   networks="$(container_inspect "$AMBASSADOR" '{{ range $name, $_ := .NetworkSettings.Networks }}{{ $name }} {{ end }}')"
-  [[ "$networks" == "bridge " ]] || fail "$step: expected the ambassador on the bridge network alone, got '$networks'"
+  [[ "$networks" == "$AMBASSADOR_NETWORK " ]] || fail "$step: expected the ambassador on the $AMBASSADOR_NETWORK network alone, got '$networks'"
+
+  internal="$(docker network inspect "$AMBASSADOR_NETWORK" --format '{{ .Internal }}')"
+  [[ "$internal" == "false" ]] || fail "$step: expected the $AMBASSADOR_NETWORK network not to be internal"
+
+  # shellcheck disable=SC2016
+  attached="$(container_inspect "$(service_container)" '{{ range $name, $_ := .NetworkSettings.Networks }}{{ $name }} {{ end }}')"
+  [[ " $attached" == *" $AMBASSADOR_NETWORK "* ]] || fail "$step: expected the service on the $AMBASSADOR_NETWORK network, got '$attached'"
+
+  target="$(container_inspect "$AMBASSADOR" '{{ index .Config.Labels "com.dokku.port-forward.target-address" }}')"
+  [[ "$target" == "$(service_container)" ]] || fail "$step: expected the ambassador to dial $(service_container), got '$target'"
+}
+
+assert_ambassador_network_gone() {
+  if docker network inspect "$AMBASSADOR_NETWORK" >/dev/null 2>/dev/null; then
+    fail "$1: expected no $AMBASSADOR_NETWORK network, found one"
+  fi
+}
+
+# the service's address on a network it is on
+service_address() {
+  container_inspect "$(service_container)" "{{ (index .NetworkSettings.Networks \"$1\").IPAddress }}"
+}
+
+# the ambassador reaches the service by name, from where it runs
+assert_ambassador_reaches_service() {
+  run docker container run --rm --network "container:$AMBASSADOR" "$WAIT_IMAGE" -c "$(service_container):$(service_wait_port)" -t "$(service_wait_timeout)"
+  assert_success
 }
 
 # every port is published and forwarded over the protocol its definition
@@ -358,6 +399,87 @@ expected_exposed_dsn() {
   run "$BIN" start "$PLUGIN" "$SERVICE"
   assert_success
   assert_ambassador "start over an ambassador stuck on an internal network"
+}
+
+@test "($DEFINITION) an exposed service is reached by name after docker gives it another address" {
+  # what a reboot does: docker starts the service again by itself, with
+  # whatever address is free, and leaves the ambassador as it was
+  local ambassador_before address_before address_after
+  ambassador_before="$(ambassador_id)"
+  address_before="$(service_address "$AMBASSADOR_NETWORK")"
+
+  docker container stop "$(service_container)" >/dev/null
+  docker container run -d --name "$SQUATTER" --network "$AMBASSADOR_NETWORK" busybox:1.37.0-uclibc sleep 300 >/dev/null
+  docker container start "$(service_container)" >/dev/null
+  docker container rm --force "$SQUATTER" >/dev/null
+
+  address_after="$(service_address "$AMBASSADOR_NETWORK")"
+  [[ "$address_after" != "$address_before" ]] || fail "expected the service to be given another address than $address_before"
+
+  [[ "$(ambassador_id)" == "$ambassador_before" ]] || fail "expected nothing to replace the ambassador"
+  assert_ambassador "a service with another address"
+  assert_ambassador_reaches_service
+}
+
+@test "($DEFINITION) pre-restore replaces an ambassador that dials the service by address" {
+  # made the way the plugin made it before the ambassador had a network of its
+  # own: the same in every way but that it is on the default bridge and dials
+  # the address the service has there, which a reboot leaves it dialing
+  local service_bridge_address image command label host_ip host_port container_port labels=() publish=() ambassador_before
+  service_bridge_address="$(service_address bridge)"
+  image="$(container_inspect "$AMBASSADOR" '{{ .Config.Image }}')"
+  command="$(container_inspect "$AMBASSADOR" '{{ index .Config.Cmd 0 }}')"
+  command="${command//"$(service_container)"/$service_bridge_address}"
+
+  # shellcheck disable=SC2016
+  while IFS= read -r label; do
+    case "${label%%=*}" in
+    "" | dokku.ambassador.network | com.dokku.port-forward.target-network | com.dokku.port-forward.target-address) continue ;;
+    esac
+    labels+=(--label "$label")
+  done < <(container_inspect "$AMBASSADOR" '{{ range $key, $value := .Config.Labels }}{{ $key }}={{ $value }}{{ "\n" }}{{ end }}')
+
+  # shellcheck disable=SC2016
+  while IFS='|' read -r host_ip host_port container_port; do
+    [[ -n "$host_port" ]] || continue
+    [[ "$host_ip" == *:* ]] && host_ip="[$host_ip]"
+    publish+=(--publish "${host_ip:+$host_ip:}$host_port:$container_port")
+  done < <(container_inspect "$AMBASSADOR" '{{ range $port, $bindings := .HostConfig.PortBindings }}{{ range $bindings }}{{ .HostIp }}|{{ .HostPort }}|{{ $port }}{{ "\n" }}{{ end }}{{ end }}')
+
+  docker container rm --force "$AMBASSADOR" >/dev/null
+  docker container run -d --name "$AMBASSADOR" --restart=always --network bridge --entrypoint sh \
+    "${labels[@]}" --label dokku.ambassador.network=bridge \
+    --label com.dokku.port-forward.target-network=bridge --label "com.dokku.port-forward.target-address=$service_bridge_address" \
+    "${publish[@]}" "$image" -c "$command" >/dev/null
+  ambassador_before="$(ambassador_id)"
+
+  run container_inspect "$AMBASSADOR" '{{ index .Config.Labels "dokku.ambassador.network" }}'
+  assert_output "bridge"
+  run container_inspect "$AMBASSADOR" '{{ .State.Status }}'
+  assert_output "running"
+
+  run "$BIN" trigger-pre-restore "$PLUGIN"
+  assert_success
+  [[ "$(ambassador_id)" != "$ambassador_before" ]] || fail "expected pre-restore to replace the ambassador"
+  assert_ambassador "pre-restore over an ambassador that dials an address"
+  assert_ambassador_reaches_service
+}
+
+@test "($DEFINITION) pre-restore puts back the ambassador of a running service that is not linked" {
+  docker container rm --force "$AMBASSADOR" >/dev/null
+
+  run "$BIN" trigger-pre-restore "$PLUGIN"
+  assert_success
+  assert_ambassador "pre-restore of a running service with no ambassador"
+}
+
+@test "($DEFINITION) the service keeps the bridge as its way out" {
+  # the network the service shares with its ambassador has a gateway, which
+  # docker could otherwise route the service's own traffic through
+  local gateway route
+  gateway="$(container_inspect "$(service_container)" '{{ .NetworkSettings.Networks.bridge.Gateway }}')"
+  route="$(docker container run --rm --network "container:$(service_container)" busybox:1.37.0-uclibc ip route | awk '$1 == "default" { print $3; exit }')"
+  [[ -n "$gateway" && "$route" == "$gateway" ]] || fail "expected the default route through the bridge gateway $gateway, got '$route'"
 }
 
 @test "($DEFINITION) reexpose makes the ambassador from the ambassador-image global property" {
@@ -619,6 +741,7 @@ expected_exposed_dsn() {
   run "$BIN" unexpose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
   assert_success
   assert_no_ambassador "unexpose"
+  assert_ambassador_network_gone "unexpose"
 
   run --separate-stderr "$BIN" info "$PLUGIN" "$SERVICE" --exposed-ports
   assert_success
@@ -639,6 +762,26 @@ expected_exposed_dsn() {
   assert_failure
   assert_output --partial "Service $SERVICE is not exposed"
   assert_no_ambassador "reexpose of a service that is not exposed"
+}
+
+@test "($DEFINITION) unexpose of a stopped service takes its ambassador network away" {
+  run "$BIN" expose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
+  assert_success
+  assert_ambassador "expose before a stop"
+
+  # a stop takes the ambassador away and leaves the network it ran on
+  run "$BIN" stop "$PLUGIN" "$SERVICE"
+  assert_success
+  run docker network inspect "$AMBASSADOR_NETWORK"
+  assert_success
+
+  run "$BIN" unexpose "$PLUGIN" "$SERVICE" "${FORCE[@]}"
+  assert_success
+  assert_ambassador_network_gone "unexpose of a stopped service"
+
+  run "$BIN" start "$PLUGIN" "$SERVICE"
+  assert_success
+  assert_no_ambassador "start of a service that is not exposed"
 }
 
 @test "($DEFINITION) expose on an address publishes on it alone" {

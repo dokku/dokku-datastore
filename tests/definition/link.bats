@@ -7,10 +7,6 @@ APP="ci-link-app"
 UNLINKED_APP="ci-link-unlinked-app"
 OTHER_APP="ci-link-other-app"
 
-# the probe the plugin waits on a service with, which the tests reach the
-# service from an app's container with
-WAIT_IMAGE="$(awk -F'"' '/WaitImage *=/ { print $2; exit }' "$REPO_ROOT/internal/hostenv/hostenv.go")"
-
 # the config variable a link sets by default
 ALIAS="$(awk '/^  alias:/ { print $2; exit }' "$DEFINITION_ROOT/docker-compose.yml")_URL"
 
@@ -57,18 +53,6 @@ service_host() {
   local host="dokku.$PLUGIN.$SERVICE"
   host="${host//./-}"
   echo "${host//_/-}"
-}
-
-# the port the plugin waits on the service at. The tests reach the service on
-# it rather than on the port its url names, which for graphite is statsd over
-# udp, where there is no connection to make.
-service_wait_port() {
-  local name
-  name="$(awk '/^  wait:/ { print $2; exit }' "$DEFINITION_ROOT/docker-compose.yml")"
-  awk -v name="$name" '
-    $1 == "-" && $2 == "name:" { found = ($3 == name); next }
-    found && $1 == "target:" { print $2; exit }
-  ' "$DEFINITION_ROOT/docker-compose.yml"
 }
 
 # starts a stand-in for one of an app's containers, labeled the way dokku

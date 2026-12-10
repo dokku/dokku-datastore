@@ -57,6 +57,12 @@ func UnexposeService(ctx context.Context, input UnexposeServiceInput) error {
 		}
 	}
 
+	// a service that was stopped has no ambassador left, but keeps the network
+	// one reached it over
+	if err := service.RemoveAmbassadorNetwork(ctx, input.Datastore, input.ServiceName); err != nil {
+		return fmt.Errorf("failed to remove ambassador network: %w", err)
+	}
+
 	serviceFiles := service.Files(input.Datastore, input.ServiceName)
 	if err := os.RemoveAll(serviceFiles.Port); err != nil {
 		return fmt.Errorf("failed to remove port file: %w", err)

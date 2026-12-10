@@ -153,6 +153,10 @@ func DestroyService(ctx context.Context, input DestroyServiceInput) error {
 		return err
 	}
 
+	if err := service.RemoveAmbassadorNetwork(ctx, input.Datastore, input.ServiceName); err != nil {
+		return err
+	}
+
 	if len(arguments) > 0 {
 		_, err = execx.Run(ctx, common.ExecCommandInput{
 			Command: common.DockerBin(),

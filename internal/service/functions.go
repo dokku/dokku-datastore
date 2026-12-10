@@ -1053,17 +1053,25 @@ func serviceAmbassadorSettings(s *Datastore, serviceName string, image string) a
 	}
 }
 
-// ambassadorNetwork is the network a service container's ambassador joins: the
-// one the container was made on, which is the default bridge or its
-// initial-network. Every other network it is on was attached after it was
-// made, and one of those may be an internal link network, from which docker
-// publishes no ports. Taken from the container rather than the property, so
-// an initial-network changed since the container was made is not a network it
-// is on. Empty for a container that shares another's network, or none.
-func ambassadorNetwork(mode string) string {
+// ambassadorNetwork is the network a service container's ambassador joins.
+//
+// A container made on the default bridge is reached over a network the
+// service and its ambassador share and nothing else joins. The default bridge
+// has no embedded dns, so an ambassador on it dials the service by its
+// address, and docker hands the service another one when it starts the
+// container again after a reboot. Over a network of its own the ambassador
+// dials the service by name instead.
+//
+// A container made on an initial-network is reached over it, by name as well.
+// Every other network it is on was attached after it was made, and one of
+// those may be an internal link network, from which docker publishes no
+// ports. Taken from the container rather than the property, so an
+// initial-network changed since the container was made is not a network it is
+// on. Empty for a container that shares another's network, or none.
+func ambassadorNetwork(s *Datastore, serviceName string, mode string) string {
 	switch {
-	case mode == "default":
-		return "bridge"
+	case mode == "default", mode == "bridge":
+		return AmbassadorNetworkName(s, serviceName)
 	case mode == "", mode == "host", mode == "none", strings.HasPrefix(mode, "container:"):
 		return ""
 	}
@@ -1384,7 +1392,7 @@ func ServicePortReconcileStatus(ctx context.Context, input ServicePortReconcileS
 	}
 	state.PublishesDirectly = len(ContainerPublishedPorts(state.ServiceID)) > 0
 	if state.ServiceID != "" {
-		state.Settings.Network = ambassadorNetwork(containerNetworkMode(state.ServiceID))
+		state.Settings.Network = ambassadorNetwork(input.Datastore, input.ServiceName, containerNetworkMode(state.ServiceID))
 	}
 	if state.Exposed && state.Status != "missing" {
 		state.FrontedID = ambassadorLabel(ambassadorName, AmbassadorContainerIDLabel)
@@ -1403,10 +1411,19 @@ func ServicePortReconcileStatus(ctx context.Context, input ServicePortReconcileS
 	}
 
 	switch actionForAmbassador(state) {
-	case ambassadorNone, ambassadorKeep:
+	case ambassadorKeep:
 		return nil
-	case ambassadorRemove:
-		return RemoveAmbassadorContainer(ctx, input.Datastore, input.ServiceName)
+	case ambassadorNone, ambassadorRemove:
+		if state.Status != "missing" {
+			if err := RemoveAmbassadorContainer(ctx, input.Datastore, input.ServiceName); err != nil {
+				return err
+			}
+		}
+
+		// a service that wants no ambassador has no use for the network one
+		// reached it over. One on its way to being published directly that
+		// has no ambassador left wants none either
+		return RemoveAmbassadorNetwork(ctx, input.Datastore, input.ServiceName)
 	}
 
 	// a port file shorter than the definition was written before the definition
@@ -1441,6 +1458,15 @@ func ServicePortReconcileStatus(ctx context.Context, input ServicePortReconcileS
 	logConfig, err := ServiceLogConfig(ctx, input.Datastore, input.ServiceName)
 	if err != nil {
 		return err
+	}
+
+	// joined before the current ambassador is taken away, so a network that
+	// cannot be made leaves that one in place. docker-port-forward refuses a
+	// network the service is not on
+	if state.Settings.Network == AmbassadorNetworkName(input.Datastore, input.ServiceName) {
+		if err := EnsureAmbassadorNetwork(ctx, input.Datastore, input.ServiceName, state.ServiceID); err != nil {
+			return err
+		}
 	}
 
 	if state.Status != "missing" {

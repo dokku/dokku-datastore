@@ -1,6 +1,8 @@
 package internal
 
 import (
+	"context"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -404,5 +406,60 @@ func TestCronEntriesForTriggerWithSeveralSchedules(t *testing.T) {
 	}
 	if !slices.Equal(tasks, expected) {
 		t.Errorf("expected %+v, got %+v", expected, tasks)
+	}
+}
+
+// Ahead of a restore every running service exposed through an ambassador has
+// it checked, linked or not, as docker started it again by itself after the
+// reboot with whatever address it had. One exposed directly has no ambassador,
+// and one that is not running gets one when it is started. One whose
+// ambassador cannot be made is only warned about, and the rest are still seen
+// to.
+func TestReconcileExposedServices(t *testing.T) {
+	datastore := linkedServices(t, map[string][]string{
+		"broken":   {},
+		"direct":   {},
+		"exposed":  {"hub"},
+		"plain":    {},
+		"stopped":  {},
+		"unlinked": {},
+	})
+	for _, serviceName := range []string{"broken", "direct", "exposed", "stopped", "unlinked"} {
+		if err := os.WriteFile(service.Files(datastore, serviceName).Port, []byte("1234"), 0644); err != nil {
+			t.Fatalf("failed to write the port file: %s", err)
+		}
+	}
+	if err := common.PropertyWrite(datastore.Properties().CommandPrefix, "direct", service.ExposeModeProperty, service.ExposeModeDirect); err != nil {
+		t.Fatalf("failed to write the property: %s", err)
+	}
+
+	// every service but the stopped one has a running container
+	scriptedDocker(t, map[string]string{
+		"container ps":     `case "$*" in *stopped*) printf def456 ;; *) printf abc123 ;; esac`,
+		"inspect --format": `case "$*" in *def456*) printf exited ;; *) printf running ;; esac`,
+	})
+
+	reconciled := []string{}
+	original := reconcileServicePorts
+	t.Cleanup(func() { reconcileServicePorts = original })
+	reconcileServicePorts = func(_ context.Context, _ *service.Datastore, serviceName string) error {
+		reconciled = append(reconciled, serviceName)
+		if serviceName == "broken" {
+			return errors.New("unable to publish ports for broken")
+		}
+		return nil
+	}
+
+	ui := cli.NewMockUi()
+	if err := ReconcileExposedServices(t.Context(), TriggerInput{Datastore: datastore, Logger: Ui{Ui: ui}}); err != nil {
+		t.Fatalf("expected no error, got %s", err)
+	}
+
+	if expected := []string{"broken", "exposed", "unlinked"}; !slices.Equal(reconciled, expected) {
+		t.Errorf("expected %q to be reconciled, got %q", expected, reconciled)
+	}
+
+	if !strings.Contains(ui.ErrorWriter.String(), "unable to publish ports for broken") {
+		t.Errorf("expected a warning, got %q", ui.ErrorWriter.String())
 	}
 }

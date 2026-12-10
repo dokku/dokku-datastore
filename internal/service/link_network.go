@@ -36,9 +36,10 @@ const (
 var ErrHostNetworkContainer = errors.New("container uses the host network")
 
 // ErrAddressPoolsExhausted is returned when docker has no address pool left to
-// give a link network a subnet from. Every link has a network of its own, and
-// docker's default pools only hold about 31, so a host with many links runs
-// out of them.
+// give a network a subnet from. Every link, and every service exposed through
+// an ambassador from the default bridge, has a network of its own, and
+// docker's default pools only hold about 31, so a host with many of them runs
+// out.
 var ErrAddressPoolsExhausted = errors.New("docker has no address pool left to create it from")
 
 // addressPoolsExhaustedMessage is what docker answers a network create with
@@ -54,14 +55,8 @@ const LinkNetworksReadme = "https://github.com/dokku/dokku-datastore#link-networ
 // it. The restart stops every container unless live-restore is on, which a
 // reload does apply, so that is suggested first when it is off.
 type addressPoolsError struct {
-	// network is the network that could not be made
-	network string
-
-	// appName is the app the network is for
-	appName string
-
-	// recreated is whether the network had been made before and went missing
-	recreated bool
+	// prefix says which network could not be made, and what it is for
+	prefix string
 
 	// liveRestore is whether docker keeps containers running across a restart
 	liveRestore bool
@@ -69,7 +64,7 @@ type addressPoolsError struct {
 
 func (e *addressPoolsError) Error() string {
 	lines := []string{
-		fmt.Sprintf("%s: %s", networkFailurePrefix(e.recreated, e.network, e.appName), ErrAddressPoolsExhausted),
+		fmt.Sprintf("%s: %s", e.prefix, ErrAddressPoolsExhausted),
 		"Give docker smaller pools by adding this to /etc/docker/daemon.json:",
 		`  "default-address-pools": [{"base": "172.16.0.0/12", "size": 24}]`,
 		"then restart docker with: sudo systemctl restart docker (a reload does not apply it)",
@@ -87,15 +82,38 @@ func (e *addressPoolsError) Unwrap() error {
 	return ErrAddressPoolsExhausted
 }
 
-// networkFailurePrefix starts the message for a network that could not be made.
-// One that has to be recreated was made when the app was linked, so it is said
-// to have gone missing rather than to be new.
+// networkFailurePrefix starts the message for a link network that could not be
+// made. One that has to be recreated was made when the app was linked, so it
+// is said to have gone missing rather than to be new.
 func networkFailurePrefix(recreated bool, network string, appName string) string {
 	if recreated {
 		return fmt.Sprintf("Unable to recreate network %s for the link to app %s, which was removed since the app was linked", network, appName)
 	}
 
 	return fmt.Sprintf("Unable to create network %s for the link to app %s", network, appName)
+}
+
+// createNetwork runs a network create, and explains a failure under the given
+// prefix. Running out of address pools is the one failure a host with many
+// networks is likely to see, and nothing in docker's error says what to do
+// about it.
+func createNetwork(ctx context.Context, args []string, prefix string) error {
+	result, err := execx.Run(ctx, common.ExecCommandInput{
+		Command: common.DockerBin(),
+		Args:    args,
+	})
+	if err == nil {
+		return nil
+	}
+
+	if strings.Contains(result.StderrContents(), addressPoolsExhaustedMessage) {
+		return &addressPoolsError{
+			prefix:      prefix,
+			liveRestore: liveRestoreEnabled(ctx),
+		}
+	}
+
+	return fmt.Errorf("%s: %w", prefix, err)
 }
 
 // liveRestoreEnabled reports whether docker keeps containers running across a
@@ -142,8 +160,8 @@ func LinkNetworkCreateArgs(s *Datastore, serviceName string, appName string) []s
 	}
 }
 
-// linkNetworkExists reports whether a network of the given name exists
-func linkNetworkExists(ctx context.Context, network string) (bool, error) {
+// networkExists reports whether a network of the given name exists
+func networkExists(ctx context.Context, network string) (bool, error) {
 	result, err := execx.Run(ctx, common.ExecCommandInput{
 		Command: common.DockerBin(),
 		Args:    []string{"network", "ls", "--quiet", "--filter", fmt.Sprintf("name=^%s$", regexp.QuoteMeta(network))},
@@ -246,31 +264,15 @@ type EnsureLinkNetworkInput struct {
 // undoing a failed link only removes a network it made.
 func EnsureLinkNetwork(ctx context.Context, input EnsureLinkNetworkInput) (bool, error) {
 	network := LinkNetworkName(input.Datastore, input.ServiceName, input.AppName)
-	exists, err := linkNetworkExists(ctx, network)
+	exists, err := networkExists(ctx, network)
 	if err != nil {
 		return false, err
 	}
 
 	created := false
 	if !exists {
-		result, err := execx.Run(ctx, common.ExecCommandInput{
-			Command: common.DockerBin(),
-			Args:    LinkNetworkCreateArgs(input.Datastore, input.ServiceName, input.AppName),
-		})
-		if err != nil {
-			// running out of address pools is the one failure a host with many
-			// links is likely to see, and nothing in docker's error says what
-			// to do about it
-			if strings.Contains(result.StderrContents(), addressPoolsExhaustedMessage) {
-				return false, &addressPoolsError{
-					network:     network,
-					appName:     input.AppName,
-					recreated:   input.Recreate,
-					liveRestore: liveRestoreEnabled(ctx),
-				}
-			}
-
-			return false, fmt.Errorf("%s: %w", networkFailurePrefix(input.Recreate, network, input.AppName), err)
+		if err := createNetwork(ctx, LinkNetworkCreateArgs(input.Datastore, input.ServiceName, input.AppName), networkFailurePrefix(input.Recreate, network, input.AppName)); err != nil {
+			return false, err
 		}
 		created = true
 	}
@@ -315,7 +317,13 @@ func ConnectAppContainer(ctx context.Context, s *Datastore, serviceName string, 
 // over, the app's containers and the service's alike, and removes it. A network
 // that is already gone is not an error.
 func RemoveLinkNetwork(ctx context.Context, network string) error {
-	exists, err := linkNetworkExists(ctx, network)
+	return removeNetwork(ctx, network)
+}
+
+// removeNetwork disconnects everything attached to a network and removes it. A
+// network that is already gone is not an error.
+func removeNetwork(ctx context.Context, network string) error {
+	exists, err := networkExists(ctx, network)
 	if err != nil {
 		return err
 	}

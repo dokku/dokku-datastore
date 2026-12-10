@@ -139,6 +139,19 @@ func ExposeService(ctx context.Context, input ExposeServiceInput) error {
 		}
 	}
 
+	// the network the ambassador of a service on the default bridge reaches it
+	// over is made ahead of the port file for the same reason as the image: a
+	// host out of address pools would otherwise be left with a service reported
+	// as exposed that publishes nothing. A service on an initial-network is
+	// reached over that one instead
+	if mode != service.ExposeModeDirect {
+		if initialNetwork := service.InitialNetwork(input.Datastore, input.ServiceName); initialNetwork == "" || initialNetwork == "bridge" {
+			if err := service.CreateAmbassadorNetwork(ctx, input.Datastore, input.ServiceName); err != nil {
+				return err
+			}
+		}
+	}
+
 	err := common.WriteStringToFile(common.WriteStringToFileInput{
 		Content:   strings.Join(input.Ports, " "),
 		Filename:  portFile,
