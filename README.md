@@ -486,6 +486,24 @@ The api key is only read as qdrant starts, so changing it makes the container ag
 dokku qdrant:create lollipop --custom-env "QDRANT__LOG_LEVEL=DEBUG"
 ```
 
+## ElasticMQ
+
+ElasticMQ is a message queue that speaks the Amazon SQS api, a single server whose queues an app makes for itself. A linked app is given an `http://` url in `ELASTICMQ_URL`, which it hands to its sqs client as the endpoint. ElasticMQ never checks the credentials a request is signed with, so the url carries none, a client can sign with any it likes, and anything that can reach the port can read and write every queue. Exposing a service publishes it to whoever can reach the host. There are no users or databases to make, and there is no `connect`, since the image ships no sqs client.
+
+```shell
+dokku elasticmq:create lollipop
+dokku elasticmq:link lollipop playground
+```
+
+The service's settings are in `config/elasticmq.conf`, which is written once when the service is created and is the operator's from then on. As written, it has queue urls made from the host and port a request was sent to, so an app is handed urls it can reach, and keeps the queues and their messages in an h2 database in the service's `data` directory, rather than only in memory, so they outlive a restart. The database is found through `DOKKU_ELASTICMQ_DATA`, which is where the data volume is mounted, so it follows a moved volume. Queues can also be declared in the file, under `queues`, and are made as the service starts. The server answers a moment before it has restored its queues from the database, so a client starting alongside it may briefly find none.
+
+An export is a tar of the data directory. ElasticMQ has no dump of its own, and reading every message through the sqs api would raise its receive count and hide it from the app for a while, so `export`, `import` and `reset` each stop the service while they run and start it again afterwards, as does the export a backup or a clone makes of it. An import replaces every queue in the service. It starts a server on the archive's data before replacing anything and refuses one that cannot be read, and puts back the data the service had if moving the archive's in fails.
+
+```shell
+dokku elasticmq:export lollipop > data.tar
+dokku elasticmq:import lollipop < data.tar
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -777,7 +795,7 @@ They may be given at `create`, `clone` and `upgrade` as well, with `--volume-tar
 dokku-datastore create redis lollipop --volume-target data=/srv/redis
 ```
 
-Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, the certificates postgres serves and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
+Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, the certificates postgres serves and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
 
 Some targets are refused before anything is written:
 
@@ -854,7 +872,7 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka and qdrant have no databases, so they refuse the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka, qdrant and elasticmq have no databases, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
@@ -942,6 +960,7 @@ How the data is deleted is up to each datastore:
 - cassandra drops every table, materialized view, type, function and aggregate in the keyspace, keeping the keyspace and the grants on it, and clears the snapshots cassandra takes of what it drops.
 - meilisearch deletes every index, and typesense deletes every collection and alias. Both keep their api keys.
 - qdrant deletes every collection, with the aliases that point at it and the snapshots the server kept of it. The api key is kept.
+- elasticmq deletes every queue and its messages, and the queues its configuration declares are made again, empty. The service is stopped while this happens.
 - rabbitmq deletes every vhost, which takes their queues and messages with them, and creates the service's vhost again. The accounts are kept.
 - rethinkdb drops every table in every database but its own.
 - solr deletes its core's index, keeping the configuration a deploy copied into it. The service is stopped while this happens.
@@ -973,7 +992,7 @@ dokku mysql:set lollipop import-args -- "--max-allowed-packet=1G"
 dokku mysql:set lollipop export-args
 ```
 
-A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb, clickhouse, opensearch, kafka and qdrant dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
+A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant and elasticmq dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
 
 ## Clickhouse export and import
 
@@ -1219,7 +1238,7 @@ The passwords a definition declares under `secrets` are generated when a service
 dokku-datastore create mysql lollipop --password <password> --root-password <root-password>
 ```
 
-A datastore with no secret for a flag refuses it before anything is created, rather than starting on a generated password nobody was told about. Postgres and redis, for instance, have no root password, and memcached has no password at all.
+A datastore with no secret for a flag refuses it before anything is created, rather than starting on a generated password nobody was told about. Postgres and redis, for instance, have no root password, and memcached and elasticmq have no password at all.
 
 ### Changing a service's password
 

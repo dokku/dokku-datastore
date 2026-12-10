@@ -1,0 +1,167 @@
+#!/bin/sh
+# Exports, imports and resets the data of an elasticmq service.
+#
+# Elasticmq keeps its queues and their messages in an h2 database in its data
+# directory, and has no dump of its own: reading every message through the sqs
+# api would raise its receive count and hide it from the app for a while. So
+# this runs with the service down, and an export is a tar of the data directory
+# with a marker written last, so that an archive cut short is known by not
+# having it.
+#
+# Called as export, import or reset. An export is written to stdout and an
+# import read from stdin, so everything diagnostic goes to stderr.
+set -eu
+
+DATA="${DOKKU_ELASTICMQ_DATA:?DOKKU_ELASTICMQ_DATA is not set}"
+SERVER="${ELASTICMQ_SERVER:-/opt/elasticmq/bin/elasticmq-native-server}"
+CONFIG="${ELASTICMQ_CONFIG:-/opt/elasticmq.conf}"
+PORT="${ELASTICMQ_PORT:-9324}"
+
+# what this script keeps in the data directory while it works, none of which is
+# the service's data, so an export leaves it out and a reset takes it away
+WORK_PREFIX=".dokku-elasticmq-"
+MARKER="${WORK_PREFIX}export"
+STAGING="$DATA/${WORK_PREFIX}import"
+PREVIOUS="$DATA/${WORK_PREFIX}previous"
+
+# the format of an export, written into the marker so that a later one can
+# refuse an archive it would read differently
+FORMAT=1
+
+# names are read a line at a time, so one with a space in it is still one name
+NEWLINE='
+'
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+# the entries of a directory, dotfiles included, one per line, leaving out what
+# this script keeps there
+entries() {
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$entry" ] || continue
+    name="${entry##*/}"
+    case "$name" in
+    "$WORK_PREFIX"*) continue ;;
+    esac
+    printf '%s\n' "$name"
+  done
+}
+
+# moves every entry of one directory into another in the same volume, so each
+# move is a rename rather than a copy
+move_entries() {
+  entries "$1" | while IFS= read -r name; do
+    mv "$1/$name" "$2/$name"
+  done
+}
+
+remove_entries() {
+  entries "$1" | while IFS= read -r name; do
+    rm -rf "${1:?}/$name"
+  done
+}
+
+export_data() {
+  [ -d "$DATA" ] || fail "the data directory $DATA does not exist"
+
+  # the marker is in the data directory only while the archive is written,
+  # since tar reads every name it is given from the one directory
+  trap 'rm -f "$DATA/$MARKER"' EXIT
+  printf 'format=%s\n' "$FORMAT" >"$DATA/$MARKER"
+
+  names="$(entries "$DATA")"
+  set -f
+  IFS="$NEWLINE"
+  # shellcheck disable=SC2086
+  tar -cf - -C "$DATA" $names "$MARKER"
+}
+
+# starts elasticmq on the data in a directory, in this container's own network,
+# and fails unless it answers and reads its database without an error. The
+# server answers before it has read the database, and goes on answering from
+# memory when it cannot, so an error is only known from its log, which it is
+# given a moment to write once it answers.
+check_data() {
+  log="$(mktemp)"
+  DOKKU_ELASTICMQ_DATA="$1" "$SERVER" "-Dconfig.file=$CONFIG" >"$log" 2>&1 &
+  pid=$!
+
+  answered=false
+  for _ in $(seq 1 60); do
+    kill -0 "$pid" 2>/dev/null || break
+    if wget -q -O /dev/null "http://127.0.0.1:$PORT/?Action=ListQueues" 2>/dev/null; then
+      answered=true
+      sleep "${ELASTICMQ_SETTLE_SECONDS:-3}"
+      break
+    fi
+    sleep 1
+  done
+
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+
+  if [ "$answered" != true ] || grep -q '^[0-9:.]* \[[^]]*\] ERROR ' "$log"; then
+    cat "$log" >&2
+    rm -f "$log"
+    return 1
+  fi
+  rm -f "$log"
+}
+
+# puts the data the service had back, should moving the archive's in have
+# failed part of the way
+restore_previous() {
+  rm -rf "$STAGING"
+  [ -d "$PREVIOUS" ] || return 0
+  echo "putting back the data the service had" >&2
+  remove_entries "$DATA"
+  move_entries "$PREVIOUS" "$DATA"
+  rm -rf "$PREVIOUS"
+}
+
+import_data() {
+  [ -d "$DATA" ] || fail "the data directory $DATA does not exist"
+
+  rm -rf "$STAGING" "$PREVIOUS"
+  trap 'rm -rf "$STAGING"' EXIT
+  mkdir -p "$STAGING"
+
+  tar -xf - -C "$STAGING" || fail "unable to read the archive, so the data the service had is kept"
+  [ -f "$STAGING/$MARKER" ] || fail "the archive is not a whole elasticmq export, so the data the service had is kept"
+
+  format="$(sed -n 's/^format=//p' "$STAGING/$MARKER")"
+  if [ "$format" != "$FORMAT" ]; then
+    fail "the archive is in format ${format:-unknown}, which this cannot read, so the data the service had is kept"
+  fi
+  rm -f "$STAGING/$MARKER"
+
+  # in the volume rather than anywhere else, so that the server checking it
+  # reads it the way the service will
+  check_data "$STAGING" || fail "elasticmq could not read the data in the archive, so the data the service had is kept"
+
+  # the data the service had is set aside rather than deleted until the
+  # archive's is in place, and put back if moving it in fails
+  trap restore_previous EXIT
+  mkdir -p "$PREVIOUS"
+  move_entries "$DATA" "$PREVIOUS"
+  move_entries "$STAGING" "$DATA"
+  rm -rf "$PREVIOUS" "$STAGING"
+}
+
+reset_data() {
+  [ -d "$DATA" ] || fail "the data directory $DATA does not exist"
+
+  # the directory itself is kept, since it is what the volume is mounted on
+  remove_entries "$DATA"
+  rm -rf "$STAGING" "$PREVIOUS"
+}
+
+case "${1:-}" in
+export) export_data ;;
+import) import_data ;;
+reset) reset_data ;;
+*) fail "usage: $0 <export|import|reset>" ;;
+esac

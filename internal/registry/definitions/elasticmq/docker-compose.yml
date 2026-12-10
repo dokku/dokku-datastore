@@ -1,0 +1,110 @@
+---
+services:
+  elasticmq:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    environment:
+      # where the seeded config keeps the h2 database. elasticmq's config
+      # reads it from the environment, so the file can be seeded once and still
+      # follow a moved data volume
+      DOKKU_ELASTICMQ_DATA: "{{ .Target.data }}"
+
+    volumes:
+      # the image's entrypoint names this file, so the config is mounted as a
+      # file over it rather than as a directory beside it. It has to exist
+      # before the container is created, or docker would make a directory
+      # there: seeding it is what creates it, and marking it a file is what
+      # stops the tool making a directory there first.
+      - type: bind
+        source: "{{ .HostRoot }}/config/elasticmq.conf"
+        target: /opt/elasticmq.conf
+        x-file: true
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /data
+
+    configs:
+      - source: elasticmq_conf
+        target: /opt/elasticmq.conf
+
+    ports:
+      - name: native
+        target: 9324
+        primary: true
+
+configs:
+  # seeded once and never rewritten, so an operator's settings survive
+  elasticmq_conf:
+    content: |
+      # settings for this service go here. The file is created once and is not
+      # rewritten, so what is added here survives a restart or an upgrade.
+      # https://github.com/softwaremill/elasticmq#configuration
+      include classpath("application.conf")
+
+      # queue urls are made from the host and port a request was sent to,
+      # rather than from localhost, so a linked app is handed urls it can reach
+      node-address {
+        host = "*"
+      }
+
+      # queues and their messages are kept in the data volume, rather than
+      # only in memory, so they outlive a restart. Each write is on disk
+      # before it is answered.
+      messages-storage {
+        enabled = true
+        uri = "jdbc:h2:"${DOKKU_ELASTICMQ_DATA}"/elasticmq;WRITE_DELAY=0"
+      }
+
+x-dokku:
+  plugin: elasticmq
+  title: ElasticMQ
+
+  # http rather than sqs: a linked app hands the url to its sqs client as the
+  # endpoint, which an sdk only takes as http
+  scheme: http
+  alias: ELASTICMQ
+  alt_alias: DOKKU_ELASTICMQ
+
+  # no credentials: elasticmq never checks the ones a client signs with, so
+  # there is no secret to generate and nothing to put in the url
+  dsn: "{{ .Scheme }}://{{ .Host }}:{{ .Port.native }}"
+
+  # readiness is the port: the server answers a moment before it has restored
+  # its queues from its database, and nothing it answers says when that is done
+  wait: native
+
+  # elasticmq is reached over http rather than with a client, so there is
+  # nothing to connect with, and it has no accounts or databases, only queues
+  # an app makes for itself.
+  #
+  # The queues and their messages are in an h2 database that the server holds
+  # open, and reading a message through the sqs api changes it, so each of
+  # these runs with the service down, in its own image, which has a shell and
+  # tar, with the entrypoint cleared since it would start the server instead.
+  commands:
+    export:
+      mode: offline
+      entrypoint: ""
+      exec: ["dokku-elasticmq-data", "export"]
+      env:
+        DOKKU_ELASTICMQ_DATA: "{{ .Target.data }}"
+
+    # the archive's data is checked by starting a server on it before it
+    # replaces anything, and the data the service had is put back if moving
+    # it in fails
+    import:
+      mode: offline
+      entrypoint: ""
+      stdin: true
+      exec: ["dokku-elasticmq-data", "import"]
+      env:
+        DOKKU_ELASTICMQ_DATA: "{{ .Target.data }}"
+
+    # the data directory is emptied, so the queues the config declares are
+    # made again, empty, as the service starts
+    reset:
+      mode: offline
+      entrypoint: ""
+      exec: ["dokku-elasticmq-data", "reset"]
+      env:
+        DOKKU_ELASTICMQ_DATA: "{{ .Target.data }}"

@@ -47,6 +47,7 @@ func TestAccountFlagsAreDocumentedWhereTheyAreTaken(t *testing.T) {
 		"kafka":      {user: true},
 		"opensearch": {user: true},
 		"qdrant":     {},
+		"elasticmq":  {},
 	}
 
 	for name, expected := range tests {

@@ -473,6 +473,56 @@ func TestArtemisEnvironment(t *testing.T) {
 	}
 }
 
+// Elasticmq's seeded config reads where to keep its database from the
+// environment, so the service is told where its data volume is mounted, and
+// keeps its queues there wherever that is.
+func TestElasticmqEnvironment(t *testing.T) {
+	loaded, err := registry.Load(registry.LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	elasticmq, ok := loaded.Definition("elasticmq")
+	if !ok {
+		t.Fatal("expected an elasticmq definition")
+	}
+
+	tests := []struct {
+		name     string
+		target   map[string]string
+		expected string
+	}{
+		{name: "nothing set", expected: "/data"},
+		{name: "moved volume", target: map[string]string{"data": "/dokku-data"}, expected: "/dokku-data"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			args, err := ContainerArgs(Input{
+				Definition: elasticmq,
+				Scope: definition.Scope{
+					ServiceName:   "lollipop",
+					ContainerName: "dokku.elasticmq.lollipop",
+					Host:          "dokku-elasticmq-lollipop",
+					Image:         elasticmq.DefaultImage,
+					ImageVersion:  elasticmq.DefaultImageVersion,
+					HostRoot:      "/var/lib/dokku/services/elasticmq/lollipop",
+					ServiceRoot:   "/var/lib/dokku/services/elasticmq/lollipop",
+					Target:        test.target,
+					Port:          map[string]int{"native": 9324},
+				},
+			})
+			if err != nil {
+				t.Fatalf("unable to render: %s", err)
+			}
+
+			if actual := args.Env["DOKKU_ELASTICMQ_DATA"]; actual != test.expected {
+				t.Errorf("expected DOKKU_ELASTICMQ_DATA=%q, got %q", test.expected, actual)
+			}
+		})
+	}
+}
+
 // Qdrant is told where each volume is, so that it keeps its data and snapshots
 // wherever they are mounted rather than where the image would put them, and
 // writes the file it marks a finished start with into its data rather than
