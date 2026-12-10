@@ -115,12 +115,15 @@ func TestAmbassadorImageRefusesAMalformedGlobalProperty(t *testing.T) {
 	}
 }
 
-// The network an ambassador joins is the one its service container was made
-// on, and none for a container that has no network of its own to share.
+// The network an ambassador joins is one of the service's own for a container
+// made on the default bridge, which has no dns to reach the service by name
+// over, the one its service container was made on otherwise, and none for a
+// container that has no network of its own to share.
 func TestAmbassadorNetwork(t *testing.T) {
+	redis := redisDatastore(t)
 	tests := map[string]string{
-		"bridge":           "bridge",
-		"default":          "bridge",
+		"bridge":           "dokku.redis.lollipop.ambassador.network",
+		"default":          "dokku.redis.lollipop.ambassador.network",
 		"my-network":       "my-network",
 		"host":             "",
 		"none":             "",
@@ -129,7 +132,7 @@ func TestAmbassadorNetwork(t *testing.T) {
 	}
 
 	for mode, expected := range tests {
-		if actual := ambassadorNetwork(mode); actual != expected {
+		if actual := ambassadorNetwork(redis, "lollipop", mode); actual != expected {
 			t.Errorf("expected network mode %q to give %q, got %q", mode, expected, actual)
 		}
 	}

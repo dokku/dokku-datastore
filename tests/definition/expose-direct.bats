@@ -19,6 +19,7 @@ teardown_file() {
 
 setup() {
   AMBASSADOR="$(service_container).ambassador"
+  AMBASSADOR_NETWORK="$(service_container).ambassador.network"
   PORT_FILE="$(service_root)/PORT"
 }
 
@@ -41,6 +42,18 @@ published_label() {
 assert_no_ambassador() {
   if docker container inspect "$AMBASSADOR" >/dev/null 2>/dev/null; then
     fail "$1: expected no ambassador, found one"
+  fi
+}
+
+# the network an ambassador reaches the service over is there only while the
+# service has an ambassador, or is still to lose one
+assert_ambassador_network() {
+  docker network inspect "$AMBASSADOR_NETWORK" >/dev/null 2>/dev/null || fail "$1: expected the $AMBASSADOR_NETWORK network, found none"
+}
+
+assert_no_ambassador_network() {
+  if docker network inspect "$AMBASSADOR_NETWORK" >/dev/null 2>/dev/null; then
+    fail "$1: expected no $AMBASSADOR_NETWORK network, found one"
   fi
 }
 
@@ -72,6 +85,7 @@ assert_published() {
   fi
 
   assert_no_ambassador "$step"
+  assert_no_ambassador_network "$step"
 }
 
 assert_not_published() {
@@ -219,6 +233,7 @@ assert_not_published() {
   assert_success
   assert_not_published "to an ambassador"
   assert_ambassador_running "to an ambassador"
+  assert_ambassador_network "to an ambassador"
 
   run "$BIN" set "$PLUGIN" "$SERVICE" expose-mode direct
   assert_success
@@ -235,10 +250,12 @@ assert_not_published() {
   run "$BIN" start "$PLUGIN" "$SERVICE"
   assert_success
   assert_ambassador_running "back to direct, started while running"
+  assert_ambassador_network "back to direct, started while running"
 
   run "$BIN" reexpose "$PLUGIN" "$SERVICE" --force
   assert_success
   assert_published "back to direct"
+  assert_no_ambassador_network "back to direct"
 }
 
 @test "($DEFINITION) a restart applies a change of expose mode" {

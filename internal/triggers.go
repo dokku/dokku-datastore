@@ -263,6 +263,62 @@ func StartAllLinkedServices(ctx context.Context, input TriggerInput) error {
 	return nil
 }
 
+// reconcileServicePorts makes a service's ambassador match whether it is
+// exposed. A variable so tests can stand in for the docker it talks to.
+var reconcileServicePorts = func(ctx context.Context, s *service.Datastore, serviceName string) error {
+	return service.ServicePortReconcileStatus(ctx, service.ServicePortReconcileStatusInput{
+		Datastore:   s,
+		ServiceName: serviceName,
+	})
+}
+
+// ReconcileExposedServices checks the ambassador of every running service
+// that is exposed through one, ahead of dokku restoring its apps.
+//
+// Docker starts a service and its ambassador again by itself after a reboot,
+// before dokku restores anything, and nothing else looks at a service that is
+// already running. An ambassador made before it reached its service by name
+// goes on dialing the address the service had before the reboot, so it is
+// made again here. A service exposed directly has no ambassador, and one that
+// is not running gets one when it is started. A service whose ambassador
+// cannot be made is only warned about, as one that cannot be started is.
+func ReconcileExposedServices(ctx context.Context, input TriggerInput) error {
+	services, err := ListServices(ctx, ListServicesInput{Datastore: input.Datastore})
+	if err != nil {
+		return fmt.Errorf("failed to list services: %w", err)
+	}
+
+	for _, serviceName := range services {
+		if !IsExposed(input.Datastore, serviceName) {
+			continue
+		}
+
+		if service.ServiceExposeMode(input.Datastore, serviceName) == service.ExposeModeDirect {
+			continue
+		}
+
+		status := strings.ToLower(service.Status(ctx, service.StatusInput{
+			Datastore:   input.Datastore,
+			ServiceName: serviceName,
+		}))
+		if status != "running" {
+			continue
+		}
+
+		datastore, unresolved := input.Datastore.ForService(serviceName)
+		if unresolved != nil {
+			input.Logger.Warn(WarnInput{Warning: fmt.Sprintf("unable to publish ports for %s: %s", serviceName, unresolved)})
+			continue
+		}
+
+		if err := reconcileServicePorts(ctx, datastore, serviceName); err != nil {
+			input.Logger.Warn(WarnInput{Warning: err.Error()})
+		}
+	}
+
+	return nil
+}
+
 // ServicesWithLinks lists the services that are linked to at least one app
 func ServicesWithLinks(ctx context.Context, s *service.Datastore) ([]string, error) {
 	services, err := ListServices(ctx, ListServicesInput{Datastore: s})

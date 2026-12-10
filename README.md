@@ -108,7 +108,7 @@ COMMANDS
   trigger-pre-build                    Starts the services and link networks an app needs before it is built
   trigger-pre-delete                   Unlinks an app from every service before it is deleted
   trigger-pre-release-builder          Starts the services and link networks an app needs before it is released
-  trigger-pre-restore                  Starts every linked service and its link networks before apps are restored
+  trigger-pre-restore                  Starts every linked service and its link networks, and checks the ambassador of every exposed service, before apps are restored
   trigger-pre-start                    Starts the services and link networks an app needs before it starts
   trigger-service-list                 Lists the services other dokku plugins can see
   unexpose                             Unexposes a service
@@ -1261,7 +1261,7 @@ The password, the exposed ports and the `port-bind-address`, `port-source-range`
 
 An exposed service publishes its ports through a second container, the ambassador. It used to be linked to the service container and to find the service through the environment docker hands a linked container. Docker 29 stopped handing that environment over unless the daemon is run with `DOCKER_KEEP_DEPRECATED_LEGACY_LINKS_ENV_VARS=1`, so an ambassador made there restarted forever - `Failed to autodetect target host/container and port using --link environment` - and published nothing.
 
-The ambassador is now made by [docker-port-forward](https://github.com/dokku/docker-port-forward) and is not linked to anything. It joins a network the service container is on and forwards to the service there: by container name on a network of its own, and by address on docker's default bridge, which has no names to look up. It works on docker 29 without the daemon setting, and keeps working on the versions before it.
+The ambassador is now made by [docker-port-forward](https://github.com/dokku/docker-port-forward) and is not linked to anything. It joins a network the service container is on and forwards to the service there by container name: the service's `initial-network`, or a network the service shares with its ambassador alone when the service is on docker's default bridge, which has no names to look up. It works on docker 29 without the daemon setting, and keeps working on the versions before it.
 
 The ambassador holds nothing of its own, so it is treated as disposable. It is kept only while it is running, fronts the container the service has now, and can still reach it, and is otherwise replaced. That includes an ambassador made by an older version of the plugin, which is replaced the next time the service is started, exposed or restarted rather than all at once when the plugin is installed. A `stop` takes it away even when the service container is already gone, and a `start` puts it back even when the service itself is already running.
 
@@ -1297,13 +1297,31 @@ dokku graphite:reexpose lollipop
 
 Linking an app to a service puts the service container on a network of its own with the app, and that network is internal. The ambassador joined the first network the service container was on other than the default bridge, which for a linked service was the link network. Docker publishes no ports from a container whose only network is internal, so `expose` reported the service as exposed, `docker inspect` showed the port binding, and nothing listened on the host. It also left the ambassador on a network that is meant to carry only the app's traffic.
 
-The ambassador now joins the network the service container was made on - the default bridge, or the service's `initial-network` - rather than any network it is on, and records it in a `dokku.ambassador.network` label. [docker-port-forward](https://github.com/dokku/docker-port-forward) refuses an internal network as well, and reports a helper already on one as stale.
+The ambassador now joins the network the service container was made on - the service's `initial-network`, or for a service on the default bridge a network of its own described in [Exposed services after a reboot](#exposed-services-after-a-reboot) - rather than any network it is on, and records it in a `dokku.ambassador.network` label. [docker-port-forward](https://github.com/dokku/docker-port-forward) refuses an internal network as well, and reports a helper already on one as stale.
 
 An ambassador made before the label existed carries none, so the first `start`, `restart`, `expose`, `upgrade` or `reexpose` of each exposed service replaces its ambassador once, whether or not it was on a link network. Connections made through the exposed ports are dropped when it is replaced; the service itself keeps running.
 
 ```shell
 # an exposed service stuck on its link network is published again
 dokku redis:reexpose lollipop
+```
+
+### Exposed services after a reboot
+
+An ambassador on docker's default bridge forwarded to the address the service had when the ambassador was made, since the default bridge has no names to look up. Docker starts the service and its ambassador again by itself after a reboot, or a restart of docker without `live-restore`, and may give the service another address. The ambassador kept running and forwarding to the old address, so the exposed port reached nothing until the service was reexposed.
+
+A service on the default bridge now shares a network of its own with its ambassador, such as `dokku.redis.lollipop.ambassador.network`, which nothing else joins. The service joins it as `dokku-redis-lollipop`, and the ambassador forwards to it by container name, which docker looks up on every connection, so the exposed port keeps working whatever address the service is given. The network is not internal, since docker publishes no ports from a container whose only network is internal, and the service keeps the default bridge as its route to anything else. A service on an `initial-network` is reached over it, by name, as before.
+
+The network is made before the service is marked as exposed, so an `expose` that cannot make it changes nothing. `unexpose` and `destroy` remove it, and so does moving the service to `expose-mode direct`, which needs no ambassador. Like a link network, it takes a subnet from docker's address pools: see [Running out of address pools](#running-out-of-address-pools).
+
+`pre-restore`, which `ps:restore` fires when the host boots, now checks the ambassador of every exposed service that is running, whether or not it is linked to an app. An ambassador made before this, which is on the default bridge, is replaced then, or the next time the service is started, restarted or exposed. Connections made through the exposed ports are dropped when it is replaced; the service itself keeps running.
+
+```shell
+# moves an ambassador onto the service's network straight away
+dokku redis:reexpose lollipop
+
+# the network the ambassador reaches the service over
+docker network inspect dokku.redis.lollipop.ambassador.network
 ```
 
 ### Choosing the ambassador image
@@ -1411,7 +1429,7 @@ A service an app is linked to is started before the app needs it, rather than th
 
 - `ps:start` and `ps:restore` start each app through `pre-start`.
 - A deploy, including `ps:rebuild`, builds through `pre-build` and releases through `pre-release-builder`.
-- `ps:restore` fires `pre-restore` once, before it restores any app, and every service linked to an app is started there, one at a time, so apps restored in parallel find their services already running.
+- `ps:restore` fires `pre-restore` once, before it restores any app, and every service linked to an app is started there, one at a time, so apps restored in parallel find their services already running. The ambassador of every running exposed service, linked or not, is checked there too, and replaced if it can no longer reach the service.
 
 A service with no container is made again on the version it recorded, and its image is fetched if the host does not have it. That covers a host restored from a backup, which has the services' data and records but none of their containers or images:
 
@@ -1484,7 +1502,7 @@ An app that reads the `DOKKU_POSTGRES_LOLLIPOP_*` variables should read `DATABAS
 
 ### Running out of address pools
 
-Every link uses a network, and docker's default address pools hold about 31, so a host with many links runs out of them. A network that cannot be made then fails with what to change:
+Every link uses a network, as does every service on the default bridge that is exposed through an ambassador, and docker's default address pools hold about 31, so a host with many of them runs out. A network that cannot be made then fails with what to change:
 
 ```text
  !     Unable to create network dokku.postgres.lollipop.playground for the link to app playground: docker has no address pool left to create it from
@@ -1495,7 +1513,7 @@ Every link uses a network, and docker's default address pools hold about 31, so 
  !     See https://github.com/dokku/dokku-datastore#link-networks
 ```
 
-A network that was made when the app was linked and has since gone missing is said to be recreated instead: `Unable to recreate network ... for the link to app playground, which was removed since the app was linked`. The live-restore line is left out when docker already has it on.
+A network that was made when the app was linked and has since gone missing is said to be recreated instead: `Unable to recreate network ... for the link to app playground, which was removed since the app was linked`. One for an exposed service says `Unable to create network dokku.postgres.lollipop.ambassador.network for the ambassador of service lollipop`. The live-restore line is left out when docker already has it on.
 
 `default-address-pools` is not one of the settings docker applies on a reload, so docker has to be restarted, which stops every container unless live-restore is on. `live-restore` is applied on a reload, so turning it on first keeps the containers running across the restart:
 

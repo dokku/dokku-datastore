@@ -28,7 +28,7 @@ func (c *TriggerPreRestoreCommand) Name() string {
 
 // Synopsis returns the synopsis of the command
 func (c *TriggerPreRestoreCommand) Synopsis() string {
-	return "Starts every linked service and its link networks before apps are restored"
+	return "Starts every linked service and its link networks, and checks the ambassador of every exposed service, before apps are restored"
 }
 
 // Help returns the help text for the command
@@ -41,7 +41,7 @@ func (c *TriggerPreRestoreCommand) Examples() []command.Example {
 	appName := c.AppName()
 	return []command.Example{
 		{
-			Description: "Starts every redis service that is linked to an app",
+			Description: "Starts every redis service that is linked to an app, and checks the ambassador of every exposed one",
 			Command:     fmt.Sprintf("%s %s redis", appName, c.Name()),
 		},
 	}
@@ -122,6 +122,16 @@ func (c *TriggerPreRestoreCommand) run(flags *flag.FlagSet, arguments map[string
 
 	// dokku fires pre-restore once, naming no app, before it restores every app
 	if err := internal.StartAllLinkedServices(ctx, internal.TriggerInput{
+		Datastore: datastore,
+		Logger:    logger,
+	}); err != nil {
+		logger.Error(internal.ErrorInput{Error: err})
+		return 1
+	}
+
+	// docker starts an exposed service and its ambassador again by itself
+	// after a reboot, before this trigger fires
+	if err := internal.ReconcileExposedServices(ctx, internal.TriggerInput{
 		Datastore: datastore,
 		Logger:    logger,
 	}); err != nil {
