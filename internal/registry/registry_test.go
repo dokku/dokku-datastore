@@ -448,6 +448,78 @@ func TestQdrantSidecarImageIsOnePluginShips(t *testing.T) {
 	}
 }
 
+// Elasticmq holds its h2 database open, and reading a message through the sqs
+// api changes it, so its data is exported, imported and reset with the service
+// down, in its own image with the entrypoint cleared, since the entrypoint
+// would start the server rather than run the command.
+func TestElasticmqDataCommandsRunOffline(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	elasticmq, ok := loaded.Definition("elasticmq")
+	if !ok {
+		t.Fatal("expected an elasticmq definition")
+	}
+
+	for _, name := range []string{"export", "import", "reset"} {
+		command, declared := elasticmq.Dokku.Commands[name]
+		if !declared {
+			t.Errorf("expected elasticmq to declare %s", name)
+			continue
+		}
+
+		if command.Mode != definition.ModeOffline {
+			t.Errorf("expected %s to run offline, got %q", name, command.Mode)
+		}
+
+		if command.Entrypoint == nil || *command.Entrypoint != "" {
+			t.Errorf("expected %s to clear the image's entrypoint", name)
+		}
+
+		if command.Env["DOKKU_ELASTICMQ_DATA"] != "{{ .Target.data }}" {
+			t.Errorf("expected %s to be told where the data volume is, got %q", name, command.Env["DOKKU_ELASTICMQ_DATA"])
+		}
+	}
+
+	if !elasticmq.Dokku.Commands["import"].Stdin {
+		t.Error("expected import to read the archive from stdin")
+	}
+
+	// the image ships no sqs client, so there is nothing to connect with
+	if elasticmq.Implements("connect") {
+		t.Error("expected elasticmq not to implement connect")
+	}
+}
+
+// Elasticmq never checks the credentials a client signs with, so a service has
+// no secret, and the url a linked app is handed carries none.
+func TestElasticmqHasNoCredentials(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	elasticmq, ok := loaded.Definition("elasticmq")
+	if !ok {
+		t.Fatal("expected an elasticmq definition")
+	}
+
+	if len(elasticmq.Dokku.Secrets) != 0 {
+		t.Errorf("expected no secrets, got %v", elasticmq.Dokku.Secrets)
+	}
+
+	expected := "{{ .Scheme }}://{{ .Host }}:{{ .Port.native }}"
+	if elasticmq.Dokku.DSN != expected {
+		t.Errorf("expected the dsn to be %q, got %q", expected, elasticmq.Dokku.DSN)
+	}
+
+	if elasticmq.Dokku.Scheme != "http" || elasticmq.Dokku.Alias != "ELASTICMQ" {
+		t.Errorf("expected an http url on ELASTICMQ, got %s on %s", elasticmq.Dokku.Scheme, elasticmq.Dokku.Alias)
+	}
+}
+
 // Qdrant serves http, which a linked app is handed the url of, and grpc beside
 // it. The http port comes first, so it is the one the url names and the first
 // an exposed service is given a host port for.
@@ -2858,6 +2930,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"cassandra":                 {"data", "config", "certs"},
 		"clickhouse":                {"config", "data"},
 		"couchdb":                   {"config", "data"},
+		"elasticmq":                 {"config/elasticmq.conf", "data"},
 		"elasticsearch-7":           {"config", "data"},
 		"elasticsearch-8":           {"config", "data"},
 		"elasticsearch-9":           {"config", "data"},

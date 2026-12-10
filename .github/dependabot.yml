@@ -26,6 +26,11 @@ updates:
       interval: "daily"
 
   - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/elasticmq"
+    schedule:
+      interval: "daily"
+
+  - package-ecosystem: "docker"
     directory: "/internal/registry/definitions/elasticsearch-7"
     schedule:
       interval: "daily"
