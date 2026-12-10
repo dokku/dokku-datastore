@@ -180,15 +180,35 @@ func readmeHeader(data DocumentationData) string {
 
 // readmeDescription says which image the plugin installs by default
 func readmeDescription(data DocumentationData) string {
-	base := "_"
-	image := data.Image
-	if namespace, name, found := strings.Cut(data.Image, "/"); found {
-		base = "r/" + namespace
-		image = name
+	return fmt.Sprintf("Official %s plugin for dokku. Currently defaults to installing [%s %s](%s).",
+		data.CommandPrefix, data.Image, data.ImageVersion, imagePage(data.Image))
+}
+
+// imagePage is where an image's repository can be browsed. An image on the
+// docker hub is linked to its page there, and one on any other registry, such
+// as etcd's on gcr.io, to its repository on that registry, since the docker hub
+// has no page for it.
+func imagePage(image string) string {
+	for _, registry := range []string{"docker.io/", "index.docker.io/"} {
+		image = strings.TrimPrefix(image, registry)
 	}
 
-	return fmt.Sprintf("Official %s plugin for dokku. Currently defaults to installing [%s %s](https://hub.docker.com/%s/%s/).",
-		data.CommandPrefix, data.Image, data.ImageVersion, base, image)
+	first, rest, found := strings.Cut(image, "/")
+	if !found {
+		return fmt.Sprintf("https://hub.docker.com/_/%s/", image)
+	}
+
+	// the first part of a reference names a registry when it could not be a
+	// docker hub namespace: one with a dot or a port in it, or localhost
+	if strings.ContainsAny(first, ".:") || first == "localhost" {
+		return "https://" + image
+	}
+
+	if first == "library" {
+		return fmt.Sprintf("https://hub.docker.com/_/%s/", rest)
+	}
+
+	return fmt.Sprintf("https://hub.docker.com/r/%s/%s/", first, rest)
 }
 
 // readmeSponsors credits the people who paid for the plugin to be written

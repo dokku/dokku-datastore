@@ -68,6 +68,33 @@ func TestProcessSentence(t *testing.T) {
 	}
 }
 
+// An image is linked to the page of the registry it is pulled from, which for
+// one outside the docker hub is not a page on the docker hub.
+func TestImagePage(t *testing.T) {
+	tests := []struct {
+		image    string
+		expected string
+	}{
+		{image: "redis", expected: "https://hub.docker.com/_/redis/"},
+		{image: "library/redis", expected: "https://hub.docker.com/_/redis/"},
+		{image: "docker.io/library/redis", expected: "https://hub.docker.com/_/redis/"},
+		{image: "qdrant/qdrant", expected: "https://hub.docker.com/r/qdrant/qdrant/"},
+		{image: "docker.io/qdrant/qdrant", expected: "https://hub.docker.com/r/qdrant/qdrant/"},
+		{image: "gcr.io/etcd-development/etcd", expected: "https://gcr.io/etcd-development/etcd"},
+		{image: "quay.io/coreos/etcd", expected: "https://quay.io/coreos/etcd"},
+		{image: "registry.example.com:5000/redis", expected: "https://registry.example.com:5000/redis"},
+		{image: "localhost/redis", expected: "https://localhost/redis"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.image, func(t *testing.T) {
+			if actual := imagePage(test.image); actual != test.expected {
+				t.Errorf("expected %q, got %q", test.expected, actual)
+			}
+		})
+	}
+}
+
 func TestReadme(t *testing.T) {
 	t.Setenv("DOKKU_NO_COLOR", "1")
 

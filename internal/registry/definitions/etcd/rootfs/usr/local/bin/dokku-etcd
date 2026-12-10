@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Sets up, exports, imports and resets the data of an etcd service.
+
+The etcd image is distroless, with no shell to run a script in, so this runs
+beside the service in its network and talks to etcd through the json gateway
+it serves on its client port, as the root account that is the service's only
+one.
+
+An export is json lines: a header, then every key and its value as they were at
+one revision, then a footer with the number of keys, written last so that an
+export cut short is known by not having it. Keys and values are base64, since
+etcd holds bytes rather than text. Keys attached to a lease are left out: they
+belong to the client holding the lease, and would outlive it in another
+service. A snapshot would keep the history and the leases, but also the
+accounts of the service it was taken from, and the service it is restored into
+would then answer to a password nobody here knows.
+
+Called as enable-auth, change-password, export, import or reset. An export is
+written to stdout and an import read from stdin, so everything diagnostic goes
+to stderr.
+"""
+import base64
+import json
+import os
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+HOST = os.environ.get("ETCD_HOST", "127.0.0.1")
+PORT = os.environ.get("ETCD_PORT", "2379")
+USER = "root"
+PASSWORD = os.environ.get("ETCD_PASSWORD", "")
+TIMEOUT_SECONDS = 120
+
+FORMAT = "dokku-etcd"
+VERSION = 1
+
+# keys are read a page at a time, and written a batch at a time, each within
+# what etcd takes in one request by default: 128 operations and 1.5MiB
+PAGE_SIZE = 500
+BATCH_OPERATIONS = 100
+BATCH_BYTES = 1024 * 1024
+
+# every key there is: from the lowest key to no end at all
+EVERY_KEY = {"key": base64.b64encode(b"\0").decode(), "range_end": base64.b64encode(b"\0").decode()}
+
+
+class Failure(Exception):
+    """Something that went wrong, described for whoever ran the command."""
+
+
+class Refused(Failure):
+    """A request etcd answered with an error, which may be expected."""
+
+    def __init__(self, path, status, message):
+        super().__init__("{} failed: {}".format(path, message))
+        self.status = status
+        self.message = message
+
+
+def post(path, body, token=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = token
+    url = "http://{}:{}/v3/{}".format(HOST, PORT, path)
+    message = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+
+    try:
+        with urllib.request.urlopen(message, timeout=TIMEOUT_SECONDS) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        text = error.read().decode()
+        try:
+            text = json.loads(text).get("message", text)
+        except ValueError:
+            pass
+        raise Refused(path, error.code, text)
+
+
+def authenticate(password):
+    return post("auth/authenticate", {"name": USER, "password": password})["token"]
+
+
+class Client:
+    """Requests made as root, logging in again should the token expire."""
+
+    def __init__(self, password):
+        self.password = password
+        self.token = authenticate(password)
+
+    def __call__(self, path, body):
+        try:
+            return post(path, body, self.token)
+        except Refused as error:
+            if "invalid auth token" not in error.message:
+                raise
+            self.token = authenticate(self.password)
+            return post(path, body, self.token)
+
+
+def wait():
+    # the port answers a moment before the server has a leader, and readyz
+    # says when it is serving
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    url = "http://{}:{}/readyz".format(HOST, PORT)
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                if response.status == 200:
+                    return
+        except OSError as error:
+            if time.monotonic() > deadline:
+                raise Failure("the service is not ready: {}".format(error))
+        time.sleep(1)
+
+
+def encode(data):
+    return base64.b64encode(data).decode()
+
+
+def entries(client, leased):
+    """Every key and its value at one revision, in key order, along with the
+    lease each is attached to when leased is true, and otherwise only the ones
+    attached to none."""
+    request = dict(EVERY_KEY, limit=PAGE_SIZE)
+    while True:
+        page = client("kv/range", request)
+        kvs = page.get("kvs", [])
+        for kv in kvs:
+            lease = kv.get("lease", "0")
+            if lease != "0" and not leased:
+                continue
+            entry = {"k": kv["key"], "v": kv.get("value", "")}
+            if leased and lease != "0":
+                entry["lease"] = lease
+            yield entry
+
+        if not page.get("more") or not kvs:
+            return
+
+        # the rest are read at the revision the first page was, so the export
+        # is of one moment however long it takes
+        request["revision"] = page["header"]["revision"]
+        request["key"] = encode(base64.b64decode(kvs[-1]["key"]) + b"\0")
+
+
+def write_entries(client, items):
+    """Puts every entry, a batch to a transaction."""
+    batch, size = [], 0
+    for entry in items:
+        put = {"key": entry["k"], "value": entry["v"]}
+        if entry.get("lease"):
+            put["lease"] = entry["lease"]
+        length = len(entry["k"]) + len(entry["v"])
+        if batch and (len(batch) >= BATCH_OPERATIONS or size + length > BATCH_BYTES):
+            client("kv/txn", {"success": batch})
+            batch, size = [], 0
+        batch.append({"request_put": put})
+        size += length
+    if batch:
+        client("kv/txn", {"success": batch})
+
+
+def delete_everything(client):
+    return client("kv/deleterange", EVERY_KEY)
+
+
+def enable_auth():
+    # run again on a service that already has it, there is nothing to do
+    try:
+        authenticate(PASSWORD)
+        return
+    except Refused:
+        pass
+
+    for path, body, exists in (
+        ("auth/role/add", {"name": "root"}, "role name already exists"),
+        ("auth/user/add", {"name": USER, "password": PASSWORD}, "user name already exists"),
+    ):
+        try:
+            post(path, body)
+        except Refused as error:
+            if exists not in error.message:
+                raise
+            if path == "auth/user/add":
+                post("auth/user/changepw", {"name": USER, "password": PASSWORD})
+
+    post("auth/user/grant", {"user": USER, "role": "root"})
+    post("auth/enable", {})
+
+    # a server that let a request in without it would still do so
+    try:
+        post("kv/range", {"key": encode(b"dokku")})
+    except Refused:
+        pass
+    else:
+        raise Failure("authentication was turned on, and etcd still answers without it")
+    authenticate(PASSWORD)
+
+
+def change_password():
+    new = os.environ.get("ETCD_NEW_PASSWORD", "")
+    if not new:
+        raise Failure("there is no new password")
+
+    try:
+        client = Client(PASSWORD)
+    except Refused:
+        # changed already, by a run that stopped before the service was told
+        authenticate(new)
+        return
+
+    client("auth/user/changepw", {"name": USER, "password": new})
+    authenticate(new)
+
+
+def export_data():
+    client = Client(PASSWORD)
+    out = sys.stdout
+
+    count = 0
+    out.write(json.dumps({"format": FORMAT, "version": VERSION}) + "\n")
+    for entry in entries(client, leased=False):
+        out.write(json.dumps(entry) + "\n")
+        count += 1
+    out.write(json.dumps({"end": True, "keys": count}) + "\n")
+    out.flush()
+
+
+def read_archive(handle, spool):
+    """Checks the export on handle is whole, copying its entries to spool."""
+    header = handle.readline()
+    try:
+        header = json.loads(header)
+    except ValueError:
+        header = None
+    if not isinstance(header, dict) or header.get("format") != FORMAT:
+        raise Failure("the archive is not one written by an etcd export")
+    if header.get("version") != VERSION:
+        raise Failure("the archive is in version {} of the format, which this cannot read".format(header.get("version")))
+
+    count = 0
+    for line in handle:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            raise Failure("the archive could not be read at line {}".format(count + 2))
+
+        if isinstance(entry, dict) and entry.get("end") is True:
+            if entry.get("keys") != count:
+                raise Failure("the archive says it holds {} keys, and holds {}".format(entry.get("keys"), count))
+            if handle.readline():
+                raise Failure("the archive goes on past its end")
+            return count
+
+        try:
+            key = base64.b64decode(entry["k"], validate=True)
+            base64.b64decode(entry["v"], validate=True)
+        except (KeyError, TypeError, ValueError):
+            raise Failure("the archive could not be read at line {}".format(count + 2))
+        if not key:
+            raise Failure("the archive has an empty key at line {}".format(count + 2))
+
+        spool.write(json.dumps({"k": entry["k"], "v": entry["v"]}) + "\n")
+        count += 1
+
+    raise Failure("the archive is incomplete, or is not one written by an etcd export")
+
+
+def spooled(spool):
+    spool.seek(0)
+    for line in spool:
+        yield json.loads(line)
+
+
+def import_data():
+    client = Client(PASSWORD)
+
+    with tempfile.TemporaryFile("w+") as incoming, tempfile.TemporaryFile("w+") as previous:
+        read_archive(sys.stdin, incoming)
+
+        # every key the service had, those attached to a lease included, so
+        # that a failed import leaves it as it was
+        for entry in entries(client, leased=True):
+            previous.write(json.dumps(entry) + "\n")
+
+        try:
+            delete_everything(client)
+            write_entries(client, spooled(incoming))
+        except (Failure, OSError) as error:
+            sys.stderr.write("the import failed, putting back the keys the service had\n")
+            try:
+                delete_everything(client)
+                put_back(client, spooled(previous))
+            except (Failure, OSError):
+                sys.stderr.write("the keys could not be put back\n")
+                raise
+            raise error
+
+
+def put_back(client, items):
+    """Puts every entry back, along with the lease it was attached to while
+    that lease lasts. A key whose lease has expired since would have been
+    deleted along with it, and is left out."""
+    live = {lease["ID"] for lease in client("lease/leases", {}).get("leases", [])}
+    write_entries(client, (entry for entry in items if entry.get("lease", "0") in live or "lease" not in entry))
+
+
+def reset():
+    client = Client(PASSWORD)
+    revision = delete_everything(client)["header"]["revision"]
+
+    # a key attached to a lease is gone already, and the lease would only keep
+    # the clients holding it alive for nothing
+    for lease in client("lease/leases", {}).get("leases", []):
+        try:
+            client("lease/revoke", {"ID": lease["ID"]})
+        except Refused as error:
+            if "lease not found" not in error.message:
+                raise
+
+    # the deleted values are still in the history until it is compacted, and
+    # could be read back at an older revision
+    try:
+        client("kv/compaction", {"revision": revision, "physical": True})
+    except Refused as error:
+        if "compacted" not in error.message:
+            raise
+
+
+def main():
+    actions = {
+        "enable-auth": enable_auth,
+        "change-password": change_password,
+        "export": export_data,
+        "import": import_data,
+        "reset": reset,
+    }
+    if len(sys.argv) != 2 or sys.argv[1] not in actions:
+        sys.stderr.write("usage: dokku-etcd {}\n".format("|".join(actions)))
+        return 2
+
+    if not PASSWORD:
+        sys.stderr.write("ETCD_PASSWORD is not set\n")
+        return 2
+
+    try:
+        wait()
+        actions[sys.argv[1]]()
+    except (Failure, OSError) as error:
+        sys.stderr.write("unable to {}: {}\n".format(sys.argv[1], error))
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
