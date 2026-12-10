@@ -1,0 +1,95 @@
+---
+services:
+  qdrant:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # the image's own command, named so that config options are given to qdrant
+    # after it rather than run in its place
+    command: ["./entrypoint.sh"]
+
+    environment:
+      QDRANT__SERVICE__API_KEY: "{{ .Secret.password }}"
+      QDRANT__TELEMETRY_DISABLED: "true"
+
+      # named here rather than left to the image's config, so that they follow
+      # a moved volume
+      QDRANT__STORAGE__STORAGE_PATH: "{{ .Target.data }}"
+      QDRANT__STORAGE__SNAPSHOTS_PATH: "{{ .Target.snapshots }}"
+
+      # the file qdrant writes once it has loaded its collections, which would
+      # otherwise be written beside the binary, outside every volume
+      QDRANT_INIT_FILE_PATH: "{{ .Target.data }}/.qdrant-initialized"
+
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /qdrant/storage
+      # empty but for while an export, import or reset runs
+      - type: bind
+        source: "{{ .HostRoot }}/snapshots"
+        target: /qdrant/snapshots
+
+    ports:
+      - name: native
+        target: 6333
+        primary: true
+      - name: grpc
+        target: 6334
+
+x-dokku:
+  plugin: qdrant
+  title: Qdrant
+
+  # http rather than qdrant: a linked app talks to it over http
+  scheme: http
+  alias: QDRANT
+  alt_alias: DOKKU_QDRANT
+  dsn: "{{ .Scheme }}://:{{ .Secret.password }}@{{ .Host }}:{{ .Port.native }}"
+
+  # the image ships no client whose exit status could answer a healthcheck
+  wait: native
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 32
+      env: SERVICE_PASSWORD
+
+      # read by the server as it starts, so a new api key is a container made
+      # again
+      rebuild: true
+
+  # qdrant is reached over http or grpc rather than with a client, so there is
+  # nothing to connect with. It has no accounts but its api key and no
+  # databases, only collections an app makes for itself.
+  commands:
+    # each runs beside the service, in an image dokku already ships that has
+    # python, with the service's volumes, since the server reads and writes a
+    # snapshot on its own filesystem
+    export:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-qdrant-data", "export"]
+      env:
+        QDRANT_API_KEY: "{{ .Secret.password }}"
+        QDRANT_SNAPSHOTS: "{{ .Target.snapshots }}"
+
+    import:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      stdin: true
+      exec: ["dokku-qdrant-data", "import"]
+      env:
+        QDRANT_API_KEY: "{{ .Secret.password }}"
+        QDRANT_SNAPSHOTS: "{{ .Target.snapshots }}"
+
+    # the collections are deleted through the api rather than the data
+    # directory emptied, so the server is never left holding collections it no
+    # longer has the files of
+    reset:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-qdrant-data", "reset"]
+      env:
+        QDRANT_API_KEY: "{{ .Secret.password }}"
+        QDRANT_SNAPSHOTS: "{{ .Target.snapshots }}"

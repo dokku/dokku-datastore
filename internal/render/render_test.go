@@ -2,6 +2,7 @@ package render
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -467,6 +468,85 @@ func TestArtemisEnvironment(t *testing.T) {
 				if _, ok := args.Env["DOKKU_ARTEMIS_MEMORY"]; ok {
 					t.Errorf("expected no memory to be passed, got %q", args.Env["DOKKU_ARTEMIS_MEMORY"])
 				}
+			}
+		})
+	}
+}
+
+// Qdrant is told where each volume is, so that it keeps its data and snapshots
+// wherever they are mounted rather than where the image would put them, and
+// writes the file it marks a finished start with into its data rather than
+// beside its binary. Config options are given to qdrant after the image's own
+// command, rather than run in its place.
+func TestQdrantEnvironment(t *testing.T) {
+	loaded, err := registry.Load(registry.LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	qdrant, ok := loaded.Definition("qdrant")
+	if !ok {
+		t.Fatal("expected a qdrant definition")
+	}
+
+	tests := []struct {
+		name   string
+		target map[string]string
+		env    map[string]string
+	}{
+		{
+			name: "nothing set",
+			env: map[string]string{
+				"QDRANT__SERVICE__API_KEY":        "secret",
+				"QDRANT__TELEMETRY_DISABLED":      "true",
+				"QDRANT__STORAGE__STORAGE_PATH":   "/qdrant/storage",
+				"QDRANT__STORAGE__SNAPSHOTS_PATH": "/qdrant/snapshots",
+				"QDRANT_INIT_FILE_PATH":           "/qdrant/storage/.qdrant-initialized",
+			},
+		},
+		{
+			name:   "moved volumes",
+			target: map[string]string{"data": "/dokku-data", "snapshots": "/dokku-snapshots"},
+			env: map[string]string{
+				"QDRANT__STORAGE__STORAGE_PATH":   "/dokku-data",
+				"QDRANT__STORAGE__SNAPSHOTS_PATH": "/dokku-snapshots",
+				"QDRANT_INIT_FILE_PATH":           "/dokku-data/.qdrant-initialized",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			args, err := ContainerArgs(Input{
+				Definition:    qdrant,
+				ConfigOptions: []string{"--disable-telemetry"},
+				Scope: definition.Scope{
+					ServiceName:   "lollipop",
+					ContainerName: "dokku.qdrant.lollipop",
+					Host:          "dokku-qdrant-lollipop",
+					Image:         qdrant.DefaultImage,
+					ImageVersion:  qdrant.DefaultImageVersion,
+					HostRoot:      "/var/lib/dokku/services/qdrant/lollipop",
+					ServiceRoot:   "/var/lib/dokku/services/qdrant/lollipop",
+					Target:        test.target,
+					Port:          map[string]int{"native": 6333, "grpc": 6334},
+					Secret:        map[string]string{"password": "secret"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("unable to render: %s", err)
+			}
+
+			for name, expected := range test.env {
+				if actual := args.Env[name]; actual != expected {
+					t.Errorf("expected %s=%q, got %q", name, expected, actual)
+				}
+			}
+
+			expected := []string{qdrant.DefaultImage + ":" + qdrant.DefaultImageVersion, "./entrypoint.sh", "--disable-telemetry"}
+			created := DockerCreateArgs(args)
+			if actual := created[len(created)-len(expected):]; !slices.Equal(actual, expected) {
+				t.Errorf("expected the container to run %v, got %v", expected, actual)
 			}
 		})
 	}
