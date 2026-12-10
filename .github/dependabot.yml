@@ -215,6 +215,11 @@ updates:
       interval: "daily"
 
   - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/qdrant"
+    schedule:
+      interval: "daily"
+
+  - package-ecosystem: "docker"
     directory: "/internal/registry/definitions/rabbitmq"
     schedule:
       interval: "daily"

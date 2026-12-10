@@ -132,7 +132,7 @@ func TestChangeServiceSecretLeavesTheSamePasswordAlone(t *testing.T) {
 // A password read as the service starts is only changed with the operator's
 // consent to restart it, and is left as it was without it.
 func TestChangeServiceSecretNeedsConsentToRestart(t *testing.T) {
-	for _, plugin := range []string{"nats", "meilisearch", "clickhouse", "graphite", "typesense"} {
+	for _, plugin := range []string{"nats", "meilisearch", "clickhouse", "graphite", "typesense", "qdrant"} {
 		t.Run(plugin, func(t *testing.T) {
 			datastore := service.Datastores[plugin]
 			withSecretService(t, datastore, "lollipop", "old", nil)

@@ -464,6 +464,28 @@ The configuration is kept in the service's `config` directory, seeded from the i
 dokku cassandra:create lollipop --config-options "-XX:+UseZGC"
 ```
 
+## Qdrant
+
+Qdrant is a vector search engine, a single server whose collections an app makes for itself. A linked app is given an `http://` url with the service's api key as its password in `QDRANT_URL`, the way a meilisearch service hands over its master key, and passes the key to its client as `api_key`. The connection is not encrypted. The server answers grpc on port 6334 beside http on 6333, and an exposed service has both published. There are no users or databases to make.
+
+```shell
+dokku qdrant:create lollipop
+dokku qdrant:link lollipop playground
+```
+
+An export is a tar of a qdrant snapshot of every collection, which keeps its vectors, payloads, indexes and settings, along with the aliases that point at them. The server writes each snapshot into the service's `snapshots` directory, which is empty but for while an export, import or reset runs. An import replaces every collection in the service. It keeps a snapshot of the data while it runs, and puts that back if the import fails, so the host needs room for both.
+
+```shell
+dokku qdrant:export lollipop > data.tar
+dokku qdrant:import lollipop < data.tar
+```
+
+The api key is only read as qdrant starts, so changing it makes the container again on the new one, which `set` refuses without `--allow-restart`. Telemetry is turned off. Config options are arguments to qdrant, given after the image's own command, and any of its settings can be given in the environment with `--custom-env`, named the way qdrant names them, such as `QDRANT__LOG_LEVEL`.
+
+```shell
+dokku qdrant:create lollipop --custom-env "QDRANT__LOG_LEVEL=DEBUG"
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -755,7 +777,7 @@ They may be given at `create`, `clone` and `upgrade` as well, with `--volume-tar
 dokku-datastore create redis lollipop --volume-target data=/srv/redis
 ```
 
-Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, the certificates postgres serves and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
+Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, the certificates postgres serves and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
 
 Some targets are refused before anything is written:
 
@@ -832,7 +854,7 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch and kafka have no databases, so they refuse the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka and qdrant have no databases, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
@@ -919,6 +941,7 @@ How the data is deleted is up to each datastore:
 - artemis deletes every address an app made, with its queues and their messages, and empties the ones its configuration declares, such as `DLQ` and `ExpiryQueue`. The users are kept.
 - cassandra drops every table, materialized view, type, function and aggregate in the keyspace, keeping the keyspace and the grants on it, and clears the snapshots cassandra takes of what it drops.
 - meilisearch deletes every index, and typesense deletes every collection and alias. Both keep their api keys.
+- qdrant deletes every collection, with the aliases that point at it and the snapshots the server kept of it. The api key is kept.
 - rabbitmq deletes every vhost, which takes their queues and messages with them, and creates the service's vhost again. The accounts are kept.
 - rethinkdb drops every table in every database but its own.
 - solr deletes its core's index, keeping the configuration a deploy copied into it. The service is stopped while this happens.
@@ -950,7 +973,7 @@ dokku mysql:set lollipop import-args -- "--max-allowed-packet=1G"
 dokku mysql:set lollipop export-args
 ```
 
-A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb, clickhouse, opensearch and kafka dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
+A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb, clickhouse, opensearch, kafka and qdrant dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
 
 ## Clickhouse export and import
 
@@ -1210,7 +1233,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis and cassandra change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis and cassandra change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 

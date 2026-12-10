@@ -136,6 +136,9 @@ logs_in() {
   meilisearch:password)
     [[ "$(http_status_with -H "Authorization: Bearer $password" http://127.0.0.1:7700/keys)" == 200 ]]
     ;;
+  qdrant:password)
+    [[ "$(http_status_with -H "api-key: $password" http://127.0.0.1:6333/collections)" == 200 ]]
+    ;;
   # the port answers before the server is ready, and a request made then is
   # refused whatever key it carries, so it waits for the server first
   typesense:password)

@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Exports, imports and resets the data of a qdrant service.
+
+An export is a tar of a qdrant snapshot of every collection, along with the
+aliases that point at them. Qdrant has no dump of its own, and a snapshot is the
+only copy that keeps a collection's vectors, payloads, indexes and settings as
+the server knows them. Aliases live apart from the collections they name, and
+are kept in the manifest.
+
+The server writes snapshots on its own filesystem, and only recovers one from a
+file inside its snapshots directory, so this runs beside it with the service's
+volumes, and works in a directory of its own there that is removed afterwards.
+
+Called as export, import or reset. An export is written to stdout and an import
+read from stdin, so everything diagnostic goes to stderr.
+"""
+import json
+import os
+import shutil
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+HOST = os.environ.get("QDRANT_HOST", "127.0.0.1")
+PORT = os.environ.get("QDRANT_PORT", "6333")
+API_KEY = os.environ["QDRANT_API_KEY"]
+SNAPSHOTS = os.environ.get("QDRANT_SNAPSHOTS", "/qdrant/snapshots")
+TIMEOUT_SECONDS = 120
+
+# written last, so an archive that was cut short is known by not having it
+MANIFEST = "dokku-qdrant.json"
+
+# each collection's snapshot is stored under its position in the manifest
+# rather than its name, which may hold characters a path cannot
+COLLECTIONS = "collections"
+
+
+class Failure(Exception):
+    """Something that went wrong, described for whoever ran the command."""
+
+
+def request(path, method="GET", body=None, missing=None):
+    headers = {"api-key": API_KEY, "Content-Type": "application/json"}
+    data = None if body is None else json.dumps(body).encode()
+    url = "http://{}:{}/{}".format(HOST, PORT, path)
+    message = urllib.request.Request(url, data=data, headers=headers, method=method)
+
+    try:
+        with urllib.request.urlopen(message) as response:
+            return json.load(response).get("result")
+    except urllib.error.HTTPError as error:
+        if error.code == 404 and missing is not None:
+            return missing
+        raise Failure("{} {} failed: {}".format(method, path.split("?")[0], error.read().decode()))
+
+
+def quoted(name):
+    return urllib.parse.quote(name, safe="")
+
+
+def wait():
+    # the port answers before the server has loaded its collections, and
+    # readyz says when it has
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    url = "http://{}:{}/readyz".format(HOST, PORT)
+    while True:
+        try:
+            with urllib.request.urlopen(url) as response:
+                if response.status == 200:
+                    return
+        except OSError as error:
+            if time.monotonic() > deadline:
+                raise Failure("the service is not ready: {}".format(error))
+        time.sleep(1)
+
+
+def collections():
+    return sorted(collection["name"] for collection in request("collections")["collections"])
+
+
+def aliases():
+    return sorted(
+        ({"alias_name": alias["alias_name"], "collection_name": alias["collection_name"]} for alias in request("aliases")["aliases"]),
+        key=lambda alias: alias["alias_name"],
+    )
+
+
+def tidy(name):
+    """Removes the directory the server keeps a collection's snapshots in, once
+    there are none left in it."""
+    try:
+        os.rmdir(os.path.join(SNAPSHOTS, name))
+    except OSError:
+        pass
+
+
+def forget_snapshots(name):
+    """Deletes the snapshots the server keeps of a collection."""
+    for snapshot in request("collections/{}/snapshots".format(quoted(name)), missing=[]):
+        request(
+            "collections/{}/snapshots/{}?wait=true".format(quoted(name), quoted(snapshot["name"])),
+            method="DELETE",
+            missing={},
+        )
+    tidy(name)
+
+
+def clear():
+    # an alias is deleted along with the collection it points at
+    for name in collections():
+        forget_snapshots(name)
+        request("collections/{}?wait=true".format(quoted(name)), method="DELETE", missing={})
+
+
+class Workspace:
+    """A directory in the snapshots volume, removed when done with."""
+
+    def __init__(self, purpose):
+        self.name = "dokku-{}-{}".format(purpose, uuid.uuid4().hex)
+        self.path = os.path.join(SNAPSHOTS, self.name)
+        self.keep = False
+
+    def __enter__(self):
+        owner = os.stat(SNAPSHOTS)
+        os.mkdir(self.path, 0o700)
+        os.chown(self.path, owner.st_uid, owner.st_gid)
+        return self
+
+    def __exit__(self, *_):
+        if not self.keep:
+            shutil.rmtree(self.path, ignore_errors=True)
+
+    def file(self, index):
+        return os.path.join(self.path, "{}.snapshot".format(index))
+
+    def save(self, names):
+        """Snapshots each collection into the workspace, numbered by its
+        position in names."""
+        for index, name in enumerate(names):
+            snapshot = request("collections/{}/snapshots?wait=true".format(quoted(name)), method="POST")["name"]
+            source = os.path.join(SNAPSHOTS, name, snapshot)
+            try:
+                # in the same volume, so this is a rename rather than a copy
+                shutil.move(source, self.file(index))
+            finally:
+                # the server only deletes the checksum beside a snapshot along
+                # with the snapshot itself, which has already been moved
+                request(
+                    "collections/{}/snapshots/{}?wait=true".format(quoted(name), quoted(snapshot)),
+                    method="DELETE",
+                    missing={},
+                )
+                try:
+                    os.remove(source + ".checksum")
+                except FileNotFoundError:
+                    pass
+                tidy(name)
+
+    def restore(self, names, links):
+        for index, name in enumerate(names):
+            request(
+                "collections/{}/snapshots/recover?wait=true".format(quoted(name)),
+                method="PUT",
+                body={"location": "file://" + self.file(index), "priority": "snapshot"},
+            )
+
+        if links:
+            request(
+                "collections/aliases?wait=true",
+                method="POST",
+                body={"actions": [{"create_alias": alias} for alias in links]},
+            )
+
+        missing = sorted(set(names) - set(collections()))
+        if missing:
+            raise Failure("not everything was restored, {} is missing".format(", ".join(missing)))
+
+
+def export_data():
+    names = collections()
+    links = aliases()
+
+    with Workspace("export") as workspace:
+        workspace.save(names)
+
+        manifest = json.dumps({"collections": names, "aliases": links}).encode()
+        path = os.path.join(workspace.path, MANIFEST)
+        with open(path, "wb") as handle:
+            handle.write(manifest)
+
+        with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+            for index in range(len(names)):
+                archive.add(workspace.file(index), arcname="{}/{}.snapshot".format(COLLECTIONS, index))
+            archive.add(path, arcname=MANIFEST)
+        sys.stdout.buffer.flush()
+
+
+def unpack(workspace):
+    """Unpacks the archive on stdin into a workspace, and returns its manifest."""
+    manifest = None
+    owner = os.stat(SNAPSHOTS)
+    try:
+        with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
+            for entry in archive:
+                if entry.name == MANIFEST:
+                    manifest = json.load(archive.extractfile(entry))
+                    continue
+
+                if entry.name in (COLLECTIONS, COLLECTIONS + "/") and entry.isdir():
+                    continue
+
+                directory, _, name = entry.name.partition("/")
+                if directory != COLLECTIONS or "/" in name or not name.endswith(".snapshot") or not entry.isfile():
+                    raise Failure("the archive is not one written by a qdrant export")
+                entry.name = name
+                archive.extract(entry, workspace.path, filter="data")
+                os.chown(os.path.join(workspace.path, name), owner.st_uid, owner.st_gid)
+    except (tarfile.TarError, ValueError, EOFError) as error:
+        raise Failure("the archive could not be read: {}".format(error))
+
+    if manifest is None:
+        raise Failure("the archive is incomplete, or is not one written by a qdrant export")
+
+    missing = [name for index, name in enumerate(manifest["collections"]) if not os.path.isfile(workspace.file(index))]
+    if missing:
+        raise Failure("the archive has no snapshot of {}".format(", ".join(missing)))
+
+    return manifest
+
+
+def import_data():
+    with Workspace("import") as incoming, Workspace("previous") as previous:
+        manifest = unpack(incoming)
+
+        before = collections()
+        links = aliases()
+        previous.save(before)
+
+        try:
+            clear()
+            incoming.restore(manifest["collections"], manifest["aliases"])
+        except (Failure, OSError) as error:
+            sys.stderr.write("the import failed, putting back the data the service had\n")
+            try:
+                clear()
+                previous.restore(before, links)
+            except (Failure, OSError):
+                previous.keep = True
+                sys.stderr.write("the data could not be put back, and is kept in {}\n".format(previous.path))
+                raise
+            raise error
+
+
+def main():
+    actions = {"export": export_data, "import": import_data, "reset": clear}
+    if len(sys.argv) != 2 or sys.argv[1] not in actions:
+        sys.stderr.write("usage: dokku-qdrant-data export|import|reset\n")
+        return 2
+
+    try:
+        wait()
+        actions[sys.argv[1]]()
+    except (Failure, OSError) as error:
+        sys.stderr.write("unable to {} the data: {}\n".format(sys.argv[1], error))
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

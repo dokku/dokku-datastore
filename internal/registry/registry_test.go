@@ -421,6 +421,62 @@ func TestCouchdbSidecarImageIsOnePluginShips(t *testing.T) {
 	}
 }
 
+// Qdrant's image ships no client, so its data is exported, imported and reset
+// from the image the plugin ships dumps to s3 with, which every host already
+// has, rather than from an image only these commands would pull.
+func TestQdrantSidecarImageIsOnePluginShips(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	qdrant, ok := loaded.Definition("qdrant")
+	if !ok {
+		t.Fatal("expected a qdrant definition")
+	}
+
+	for _, name := range []string{"export", "import", "reset"} {
+		command, declared := qdrant.Dokku.Commands[name]
+		if !declared {
+			t.Errorf("expected qdrant to declare %s", name)
+			continue
+		}
+
+		if command.Image != hostenv.S3BackupImage {
+			t.Errorf("%s runs in %q, which is not the image the plugin pulls (%q)", name, command.Image, hostenv.S3BackupImage)
+		}
+	}
+}
+
+// Qdrant serves http, which a linked app is handed the url of, and grpc beside
+// it. The http port comes first, so it is the one the url names and the first
+// an exposed service is given a host port for.
+func TestQdrantPortsKeepTheirOrder(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	qdrant, ok := loaded.Definition("qdrant")
+	if !ok {
+		t.Fatal("expected a qdrant definition")
+	}
+
+	targets := []int{}
+	for _, port := range qdrant.Service.Ports {
+		targets = append(targets, port.Target)
+	}
+
+	expected := []int{6333, 6334}
+	if !slices.Equal(targets, expected) {
+		t.Errorf("expected the qdrant ports to be %v, got %v", expected, targets)
+	}
+
+	if !qdrant.Service.Ports[0].Primary {
+		t.Error("expected the http port to be the primary one")
+	}
+}
+
 // Cassandra's image ships no openssl, so its certificate is made in the image the
 // plugin ships dumps to s3 with, which every host already has, rather than in an
 // image only this hook would pull.
@@ -2832,6 +2888,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"pushpin":                   {"config"},
 		"rabbitmq":                  {"config/rabbitmq.conf", "data", "certs", "config/tls.conf"},
 		"redis":                     {"config", "data"},
+		"qdrant":                    {"data", "snapshots"},
 		"rethinkdb":                 {"data"},
 		"solr-7":                    {"data"},
 		"solr-8":                    {"data"},
