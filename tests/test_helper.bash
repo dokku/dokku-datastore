@@ -377,6 +377,17 @@ service_wait_port() {
   ' "$DEFINITION_ROOT/docker-compose.yml"
 }
 
+# how long, in seconds, the definition gives its service to become ready,
+# never less than the probe's own 15
+service_wait_timeout() {
+  local timeout
+  timeout="$(awk '/^  wait_timeout:/ { print $2; exit }' "$DEFINITION_ROOT/docker-compose.yml")"
+  if [[ -z "$timeout" ]] || ((timeout < 15)); then
+    timeout=15
+  fi
+  echo "$timeout"
+}
+
 # the service container's id, which changes only when it is made again
 service_id() {
   container_inspect "$(service_container)" '{{ .Id }}'

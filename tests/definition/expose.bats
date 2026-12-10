@@ -143,7 +143,7 @@ service_address() {
 
 # the ambassador reaches the service by name, from where it runs
 assert_ambassador_reaches_service() {
-  run docker container run --rm --network "container:$AMBASSADOR" "$WAIT_IMAGE" -c "$(service_container):$(service_wait_port)" -t 15
+  run docker container run --rm --network "container:$AMBASSADOR" "$WAIT_IMAGE" -c "$(service_container):$(service_wait_port)" -t "$(service_wait_timeout)"
   assert_success
 }
 
