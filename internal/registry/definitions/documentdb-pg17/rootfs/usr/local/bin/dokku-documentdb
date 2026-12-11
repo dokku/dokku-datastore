@@ -100,20 +100,17 @@ drop_database() {
   sql <<<"SELECT documentdb_api.drop_database($(literal "$DATABASE"));"
 }
 
-# the tools are given the password in a config file only they can read, which
-# is gone with the container they run in
+# the tools take a password on their command line or in a config file, so they
+# are given it as a config file on a descriptor, which keeps it out of the
+# process list and off the disk both
 mongo_tool() {
   require DUMP_USER DUMP_PASSWORD
 
-  local config
-  config="$(mktemp)"
-  chmod 600 "$config"
-  printf "password: %s\n" "$(literal "$DUMP_PASSWORD")" >"$config"
-
   local tool="$1"
   shift
-  "$tool" --config "$config" --host 127.0.0.1 --port "$GATEWAY_PORT" \
-    --username "$DUMP_USER" --authenticationDatabase admin "$@"
+  "$tool" --config /dev/fd/3 --host 127.0.0.1 --port "$GATEWAY_PORT" \
+    --username "$DUMP_USER" --authenticationDatabase admin "$@" \
+    3<<<"password: $(literal "$DUMP_PASSWORD")"
 }
 
 main() {

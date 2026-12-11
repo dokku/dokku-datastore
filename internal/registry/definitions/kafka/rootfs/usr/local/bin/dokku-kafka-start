@@ -32,9 +32,13 @@ listener.security.protocol.map=$KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
 log.dirs=$KAFKA_LOG_DIRS
 CONFIG
 
+  # the account is handed over in a file the tool reads arguments from, one to
+  # a line, rather than on its command line, where every user on the host
+  # could read its password
   if ! output="$("$KAFKA_BIN/kafka-storage.sh" format --config "$config" \
     --cluster-id "$("$KAFKA_BIN/kafka-storage.sh" random-uuid)" \
-    --add-scram "SCRAM-SHA-512=[name=$DOKKU_KAFKA_USER,password=$DOKKU_KAFKA_PASSWORD]" 2>&1)"; then
+    @/dev/fd/3 2>&1 3<<<"--add-scram
+SCRAM-SHA-512=[name=$DOKKU_KAFKA_USER,password=$DOKKU_KAFKA_PASSWORD]")"; then
     grep -v "UserScramCredentialRecord" <<<"$output" >&2
     exit 1
   fi

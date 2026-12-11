@@ -205,8 +205,12 @@ func DockerCreateArgs(input ContainerArgsInput) []string {
 		"--restart="+RestartPolicy(input.RestartPolicy),
 	)
 
+	// each is named without its value, which docker reads from its own
+	// environment, where the caller puts it: a definition's environment holds
+	// its root password, and the argv of a process is readable by every user
+	// on the host, where its environment is readable only by its owner
 	for _, name := range sortedKeys(input.Env) {
-		args = append(args, "--env="+name+"="+input.Env[name])
+		args = append(args, "--env="+name)
 	}
 
 	for _, volume := range input.Volumes {

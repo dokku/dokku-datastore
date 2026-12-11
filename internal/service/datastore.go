@@ -126,6 +126,32 @@ func (s *Datastore) seedConfigs(serviceName string) error {
 	})
 }
 
+// rewriteConfigs writes the config files the definition has written each time
+// the container is made, and only those: every other config is seeded once,
+// when the service is created, so that an operator's edits survive.
+func (s *Datastore) rewriteConfigs(serviceName string) error {
+	configs, err := render.Configs(render.Input{
+		Definition: s.Definition,
+		Scope:      s.scope(serviceName),
+	})
+	if err != nil {
+		return fmt.Errorf("unable to resolve the config files: %w", err)
+	}
+
+	rewritten := []render.Config{}
+	for _, config := range configs {
+		if config.Rewrite {
+			rewritten = append(rewritten, config)
+		}
+	}
+
+	return seed.Configs(seed.Input{
+		Configs:   rewritten,
+		Username:  hostenv.SystemUser(),
+		GroupName: hostenv.SystemGroup(),
+	})
+}
+
 // ChangeSecret has the datastore take a new value for one of its secrets and
 // then writes it to the secret's file, so that nothing reading the file is
 // handed a value the datastore does not yet accept. A secret the datastore
@@ -283,6 +309,10 @@ func (s *Datastore) CreateServiceContainer(ctx context.Context, input CreateServ
 	}
 
 	if err := s.ensureBindSources(ctx, input.ServiceName); err != nil {
+		return err
+	}
+
+	if err := s.rewriteConfigs(input.ServiceName); err != nil {
 		return err
 	}
 
@@ -534,6 +564,7 @@ func (s *Datastore) createContainer(ctx context.Context, serviceName string, arg
 		_, err := execx.Run(ctx, common.ExecCommandInput{
 			Command: common.DockerBin(),
 			Args:    render.DockerCreateArgs(arguments),
+			Env:     arguments.Env,
 		})
 
 		return err

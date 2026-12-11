@@ -177,8 +177,14 @@ logs_in() {
       echo "SELECT 1;" | "$client" --user="$1" -p "$2" -q
     ' _ "$user" "$password" >/dev/null
     ;;
+  # nats ships no client, so its protocol is spoken by hand: the server answers
+  # a ping only once the connect before it has logged in
   nats:password)
-    container_inspect "$container" '{{ json .Args }}' | grep -qF "\"$password\""
+    local escaped="${password//\\/\\\\}"
+    escaped="${escaped//\"/\\\"}"
+    printf 'CONNECT {"user":"%s","pass":"%s","verbose":false}\r\nPING\r\n' "$SERVICE" "$escaped" |
+      docker container run --rm -i --network "container:$container" busybox:1.37.0 timeout 5 nc 127.0.0.1 4222 |
+      grep -q PONG
     ;;
   graphite:password)
     container_inspect "$container" '{{ json .Config.Env }}' | grep -qF "\"GRAPHITE_PASSWORD=$password\""

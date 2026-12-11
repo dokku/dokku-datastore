@@ -86,6 +86,43 @@ func TestConfigsLeavesAnExistingFileAlone(t *testing.T) {
 	}
 }
 
+// A config that holds a secret is rewritten, so that a changed secret reaches it
+// when the container is made again, and with the mode it declares, since the
+// file it replaces may be one an older release left readable to everyone.
+func TestConfigsRewritesAFileThatAsksToBe(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "nats.conf")
+
+	if err := os.WriteFile(path, []byte("password: \"old\"\n"), 0644); err != nil {
+		t.Fatalf("unable to write the old file: %s", err)
+	}
+
+	err := Configs(seedInput(t, []render.Config{
+		{Path: path, Content: "password: \"new\"\n", Mode: 0600, Rewrite: true},
+	}))
+	if err != nil {
+		t.Fatalf("unable to seed: %s", err)
+	}
+
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("unable to read the file: %s", err)
+	}
+
+	if expected := "password: \"new\"\n"; string(contents) != expected {
+		t.Errorf("expected %q, got %q", expected, string(contents))
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("unable to stat the file: %s", err)
+	}
+
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("expected mode 0600, got %v", info.Mode().Perm())
+	}
+}
+
 // The create path already made the service folders with the mode and ownership
 // they need, and re-applying one here would quietly narrow them.
 func TestConfigsDoesNotRemodeAnExistingDirectory(t *testing.T) {

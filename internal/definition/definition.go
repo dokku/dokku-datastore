@@ -154,6 +154,13 @@ type ServiceConfig struct {
 
 	// Mode is the octal file mode, defaulting to 0644.
 	Mode string `yaml:"mode"`
+
+	// Rewrite has the file written again each time the service's container is
+	// made, rather than seeded once and left to the operator. A config that
+	// holds a secret declares it, so that a changed secret reaches the file
+	// when the container is made again for it, and a service made before the
+	// config existed is given it.
+	Rewrite bool `yaml:"rewrite"`
 }
 
 // Volume is a compose long-syntax bind mount.

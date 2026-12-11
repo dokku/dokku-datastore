@@ -3103,7 +3103,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"memcached":                 {},
 		"mongo":                     {"config", "data", "configdb", "initdb"},
 		"mysql":                     {"config", "data"},
-		"nats":                      {},
+		"nats":                      {"config"},
 		"omnisci":                   {"data"},
 		"opensearch-2":              {"config", "data", "snapshots"},
 		"opensearch-3":              {"config", "data", "snapshots"},

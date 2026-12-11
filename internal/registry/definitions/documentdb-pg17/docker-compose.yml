@@ -148,15 +148,19 @@ x-dokku:
         - find /service -mindepth 1 -maxdepth 1 -type d -name 'data.*' -print -exec rm -rf {} +
 
   commands:
+    # logged in by the script mongosh runs before it hands over its shell,
+    # rather than with -p, so that the password never shows in the process
+    # list. Every account is the server's, so each logs in against admin
     connect:
       exec:
         - mongosh
-        - -u
-        - "{{ .Username }}"
-        - -p
-        - "{{ .Password }}"
+        - --shell
+        - --eval
+        - void db.getSiblingDB("admin").auth(process.env.MONGO_USER, process.env.MONGO_PASSWORD)
         - "mongodb://127.0.0.1:10260/{{ .Database }}"
       env:
+        MONGO_USER: "{{ .Username }}"
+        MONGO_PASSWORD: "{{ .Password }}"
         LANG: C.UTF-8
         LC_ALL: C.UTF-8
 

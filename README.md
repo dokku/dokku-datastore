@@ -1317,7 +1317,7 @@ A linked app holding the service's url under any of the keys its link set has th
 
 A password cannot be cleared, and may only hold letters, digits, `.`, `_`, `~` and `-`, since it is written into the url, config files and statements as it is. It is never printed back: `info` reports a fingerprint of each under `--password-fingerprint` and `--root-password-fingerprint`, which is empty for a password the datastore does not have.
 
-A definition says how one of its `secrets` is changed with `change`, a command run like any other and given the value in use as `{{ .Secret.<name> }}` and the new one as `{{ .NewSecret }}`, which nothing else may name. It is best passed through `env`, so that it stays out of the container's process table. A secret the datastore reads as its container is made declares `rebuild: true` instead. A change in `offline` mode, or a rebuild, stops the service and so needs `--allow-restart`. A secret declaring neither cannot be changed.
+A definition says how one of its `secrets` is changed with `change`, a command run like any other and given the value in use as `{{ .Secret.<name> }}` and the new one as `{{ .NewSecret }}`, which nothing else may name. It is passed through `env` rather than as an argument, as [keeping passwords out of the process list](#keeping-passwords-out-of-the-process-list) describes. A secret the datastore reads as its container is made declares `rebuild: true` instead. A change in `offline` mode, or a rebuild, stops the service and so needs `--allow-restart`. A secret declaring neither cannot be changed.
 
 ```yaml
 x-dokku:
@@ -1331,6 +1331,30 @@ x-dokku:
         env:
           OLD_PASSWORD: "{{ .Secret.password }}"
           NEW_PASSWORD: "{{ .NewSecret }}"
+```
+
+### Keeping passwords out of the process list
+
+The arguments a process was started with are readable by every user on the host, through `ps`, where its environment is readable only by the user it runs as. Several datastores passed a password as an argument: mongo's `connect`, `connect-admin`, `export`, `import`, `reset` and every account command, clickhouse's and omnisci's `connect`, omnisci's account commands, artemis's and kafka's own scripts, rabbitmq's account commands, documentdb's `connect`, and the nats server itself for as long as it ran. Docker was also handed each variable of a command's environment as `--env=NAME=value`, which put every password passed that way, and every root password a service is created with, on the command line of the `docker` process for as long as it ran.
+
+Docker is now handed the names of the variables alone and reads their values from its own environment, for commands, for the containers they run in beside the service and for the service container itself. No datastore passes a password as an argument any longer, and each tool is given it the way it reads one other than from its command line:
+
+- mongosh logs in from the script it runs first, reading the password from its environment, and `mongodump` and `mongorestore` read it from a config file written to them on a descriptor, which is never on disk. `connect` and `connect-admin` log in the same way before they hand over the shell.
+- clickhouse's client reads `CLICKHOUSE_PASSWORD`.
+- omnisci's client is written the password as the answer to its prompt, ahead of what it is given to run. On a terminal, `connect` runs it on a terminal of its own and types the password once the client asks for it, then passes on every key as it is pressed.
+- artemis's cli and kafka's `kafka-storage` read the password from an argument file on a descriptor, and rabbitmqctl reads a new password from its stdin.
+- nats reads its account from `config/dokku.conf` in the service's directory, which only its owner can read, rather than from `--user` and `--pass`. The file is written each time the container is made, so a changed password reaches it, and a service made by an older release is given it the next time its container is made.
+
+A definition renders no secret into an argument, and passes none to a tool as the value of a flag, which a test holds every definition to. A config a definition seeds is written once, when the service is created, and left for the operator to edit from then on, unless it declares `rewrite: true`, which has it written each time the container is made. A config that holds a secret declares it, so that it never keeps one that was changed.
+
+```yaml
+services:
+  nats:
+    configs:
+      - source: credentials
+        target: /etc/nats/dokku.conf
+        mode: "0600"
+        rewrite: true
 ```
 
 ## Cloned services
