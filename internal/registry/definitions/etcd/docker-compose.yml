@@ -1,0 +1,133 @@
+---
+services:
+  etcd:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # the image's own command, with every setting given as a flag. Etcd refuses
+    # to start when a flag and its ETCD_ variable are both set, and takes the
+    # last of a flag given twice, so config options, which are given after
+    # these, replace any of them rather than stopping the service
+    command:
+      - /usr/local/bin/etcd
+
+      # named here rather than left to etcd's default, which is a directory
+      # beside the binary, so that it follows a moved volume
+      - "--data-dir={{ .Target.data }}"
+
+      # a member of one: clients are served on every address, and the peer
+      # port, which only another member would use, is kept to the container.
+      # The member is named, since etcd warns about one left on its default
+      - --name=dokku
+      - --listen-client-urls=http://0.0.0.0:2379
+      - "--advertise-client-urls=http://{{ .Host }}:{{ .Port.native }}"
+      - --listen-peer-urls=http://127.0.0.1:2380
+      - --initial-advertise-peer-urls=http://127.0.0.1:2380
+      - --initial-cluster=dokku=http://127.0.0.1:2380
+
+      # etcd keeps every revision of every key until it is compacted, and does
+      # not compact on its own, so a service left alone would fill its backend
+      # quota and refuse every write. An hour of history is kept.
+      - --auto-compaction-mode=periodic
+      - --auto-compaction-retention=1h
+
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /var/lib/etcd
+
+    ports:
+      - name: native
+        target: 2379
+        primary: true
+
+x-dokku:
+  plugin: etcd
+  title: etcd
+
+  # http rather than etcd: a linked app hands the url to its client as an
+  # endpoint, which etcd clients only take as http
+  scheme: http
+  alias: ETCD
+  alt_alias: DOKKU_ETCD
+
+  # the root account, which is the only one a service has
+  dsn: "{{ .Scheme }}://root:{{ .Secret.password }}@{{ .Host }}:{{ .Port.native }}"
+
+  # the image is distroless, and ships no shell a healthcheck could run in
+  wait: native
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 32
+      env: SERVICE_PASSWORD
+
+      # kept by etcd itself, so it is told the new one while it runs
+      change:
+        mode: sidecar
+        image: dokku/s3backup:0.20.0
+        exec: ["dokku-etcd", "change-password"]
+        env:
+          ETCD_PASSWORD: "{{ .Secret.password }}"
+          ETCD_NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    # etcd starts with authentication off and no accounts, and has nothing in
+    # its environment to start it otherwise, so the root account is made and
+    # authentication turned on once it answers, before anything is told the
+    # service exists
+    post_create:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-etcd", "enable-auth"]
+      env:
+        ETCD_PASSWORD: "{{ .Secret.password }}"
+
+  # etcd is reached over http or grpc rather than with a shell, and its etcdctl
+  # runs one command at a time, so there is nothing to connect with. It has no
+  # databases, and its root account is the only one a service has.
+  commands:
+    # each runs beside the service, in an image dokku already ships that has
+    # python, since the etcd image has no shell, and talks to etcd through the
+    # json gateway it serves on its client port
+    export:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-etcd", "export"]
+      env:
+        ETCD_PASSWORD: "{{ .Secret.password }}"
+
+    import:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      stdin: true
+      exec: ["dokku-etcd", "import"]
+      env:
+        ETCD_PASSWORD: "{{ .Secret.password }}"
+
+    # the keys are deleted, the leases revoked and the history compacted through
+    # the api, so the server is never left holding data it no longer has the
+    # files of
+    reset:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-etcd", "reset"]
+      env:
+        ETCD_PASSWORD: "{{ .Secret.password }}"
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Connecting a client
+      body: |
+        most {{.Title}} clients do not read their settings from a url, so an app takes the host, user and password out of it and hands the rest to its client as the endpoint.
+        the user is always 'root'.
+        connections are not encrypted.
+
+    - title: What an export holds
+      body: |
+        an export holds every key and its value, as they were at one revision.
+        keys attached to a lease are left out, since they belong to the clients that hold the lease, and so are the revision history and the accounts.
+        an import replaces every key in the service, and puts back the keys the service had if it fails.
+        dokku {{.Command "export"}} lollipop > data.jsonl
+        dokku {{.Command "import"}} lollipop < data.jsonl

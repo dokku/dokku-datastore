@@ -504,6 +504,30 @@ dokku elasticmq:export lollipop > data.tar
 dokku elasticmq:import lollipop < data.tar
 ```
 
+## Etcd
+
+Etcd is a key-value store, a single member serving its client port 2379, with its peer port kept inside the container. Its image is not on the docker hub, so a service runs `gcr.io/etcd-development/etcd`. A linked app is given an `http://` url with the root account's credentials in `ETCD_URL`. Most etcd clients do not read their settings from a url, so an app takes the user and password out of it and hands the rest to its client as the endpoint. The connection is not encrypted. The root account is the only one a service has, and there are no databases to make. There is no `connect`, since `etcdctl` runs one command at a time rather than a session.
+
+```shell
+dokku etcd:create lollipop
+dokku etcd:link lollipop playground
+```
+
+Etcd starts with no accounts and anyone let in, and nothing it reads as it starts says otherwise, so the root account is made with the service password, and authentication turned on, once the server first answers and before anything is told the service exists. The password is kept by etcd, so changing it with `set` tells etcd while it runs, with no restart.
+
+An export holds every key and its value as they were at one revision, as json lines with the keys and values in base64, since etcd holds bytes rather than text. Keys attached to a lease, such as locks, elections and registrations, are left out, since they belong to the clients holding the lease and would outlive them in another service. The revision history and the accounts are left out as well, so an export can be imported into any etcd service. A snapshot would keep them, but would also bring along the root password of the service it was taken from. An import replaces every key in the service. It is refused when the archive is not whole, before anything is replaced, and puts back the keys the service had, along with the leases of the ones whose lease is still live, if it fails part of the way. The keys are written a batch at a time, so an app reading the service while an import runs sees some of each.
+
+```shell
+dokku etcd:export lollipop > data.jsonl
+dokku etcd:import lollipop < data.jsonl
+```
+
+Etcd keeps every revision of every key until its history is compacted, and does not compact it on its own, so a service would grow until it filled its backend quota and refused every write. A service compacts away all but the last hour of its history. Every setting a service is started with is a flag, and config options are flags for etcd given after them, so one that names a setting the service already has, such as `--auto-compaction-retention=24h`, takes its place. Etcd refuses to start when a setting is given both as a flag and in its `ETCD_` variable, so the settings the service is started with cannot be given with `--custom-env`.
+
+```shell
+dokku etcd:create lollipop --config-options "--auto-compaction-retention=24h"
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -795,7 +819,7 @@ They may be given at `create`, `clone` and `upgrade` as well, with `--volume-tar
 dokku-datastore create redis lollipop --volume-target data=/srv/redis
 ```
 
-Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, the certificates postgres serves and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
+Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, etcd's data, the certificates postgres serves and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
 
 Some targets are refused before anything is written:
 
@@ -872,7 +896,7 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka, qdrant and elasticmq have no databases, so they refuse the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka, qdrant, elasticmq and etcd have no databases, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
@@ -960,6 +984,7 @@ How the data is deleted is up to each datastore:
 - cassandra drops every table, materialized view, type, function and aggregate in the keyspace, keeping the keyspace and the grants on it, and clears the snapshots cassandra takes of what it drops.
 - meilisearch deletes every index, and typesense deletes every collection and alias. Both keep their api keys.
 - qdrant deletes every collection, with the aliases that point at it and the snapshots the server kept of it. The api key is kept.
+- etcd deletes every key, revokes every lease and compacts its history, so the values it deleted cannot be read back at an older revision. The root account is kept.
 - elasticmq deletes every queue and its messages, and the queues its configuration declares are made again, empty. The service is stopped while this happens.
 - rabbitmq deletes every vhost, which takes their queues and messages with them, and creates the service's vhost again. The accounts are kept.
 - rethinkdb drops every table in every database but its own.
@@ -992,7 +1017,7 @@ dokku mysql:set lollipop import-args -- "--max-allowed-packet=1G"
 dokku mysql:set lollipop export-args
 ```
 
-A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant and elasticmq dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
+A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant, elasticmq and etcd dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
 
 ## Clickhouse export and import
 
@@ -1252,7 +1277,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis and cassandra change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra and etcd change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 

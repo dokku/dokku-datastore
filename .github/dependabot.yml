@@ -56,6 +56,11 @@ updates:
       interval: "daily"
 
   - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/etcd"
+    schedule:
+      interval: "daily"
+
+  - package-ecosystem: "docker"
     directory: "/internal/registry/definitions/graphite"
     schedule:
       interval: "daily"

@@ -139,6 +139,11 @@ logs_in() {
   qdrant:password)
     [[ "$(http_status_with -H "api-key: $password" http://127.0.0.1:6333/collections)" == 200 ]]
     ;;
+  # reading a key is refused to anyone etcd has not logged in, so a yes here
+  # is the root account taking the password
+  etcd:password)
+    docker container exec --env "ETCDCTL_USER=root:$password" "$container" etcdctl get dokku >/dev/null
+    ;;
   # the port answers before the server is ready, and a request made then is
   # refused whatever key it carries, so it waits for the server first
   typesense:password)

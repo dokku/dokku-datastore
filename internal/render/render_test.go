@@ -602,6 +602,89 @@ func TestQdrantEnvironment(t *testing.T) {
 	}
 }
 
+// Etcd is given every setting as a flag, since it refuses to start when a flag
+// and its ETCD_ variable are both set. It is told where its data volume is, so
+// that it keeps its data wherever the volume is mounted, and to compact its
+// history on its own. Its peer port is kept to the container, and the address
+// it hands a client is the one a linked app reaches it on. Config options come
+// after every one of these, so that one given twice is the operator's.
+func TestEtcdCommand(t *testing.T) {
+	loaded, err := registry.Load(registry.LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	etcd, ok := loaded.Definition("etcd")
+	if !ok {
+		t.Fatal("expected an etcd definition")
+	}
+
+	tests := []struct {
+		name    string
+		target  map[string]string
+		dataDir string
+	}{
+		{name: "nothing set", dataDir: "/var/lib/etcd"},
+		{name: "a moved volume", target: map[string]string{"data": "/dokku-data"}, dataDir: "/dokku-data"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			args, err := ContainerArgs(Input{
+				Definition:    etcd,
+				ConfigOptions: []string{"--auto-compaction-retention=24h"},
+				Scope: definition.Scope{
+					ServiceName:   "lollipop",
+					ContainerName: "dokku.etcd.lollipop",
+					Host:          "dokku-etcd-lollipop",
+					Image:         etcd.DefaultImage,
+					ImageVersion:  etcd.DefaultImageVersion,
+					HostRoot:      "/var/lib/dokku/services/etcd/lollipop",
+					ServiceRoot:   "/var/lib/dokku/services/etcd/lollipop",
+					Target:        test.target,
+					Port:          map[string]int{"native": 2379},
+					Secret:        map[string]string{"password": "secret"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("unable to render: %s", err)
+			}
+
+			for name := range args.Env {
+				if strings.HasPrefix(name, "ETCD_") {
+					t.Errorf("expected every setting to be a flag, found %s in the environment", name)
+				}
+			}
+
+			expected := []string{
+				etcd.DefaultImage + ":" + etcd.DefaultImageVersion,
+				"/usr/local/bin/etcd",
+				"--data-dir=" + test.dataDir,
+				"--name=dokku",
+				"--listen-client-urls=http://0.0.0.0:2379",
+				"--advertise-client-urls=http://dokku-etcd-lollipop:2379",
+				"--listen-peer-urls=http://127.0.0.1:2380",
+				"--initial-advertise-peer-urls=http://127.0.0.1:2380",
+				"--initial-cluster=dokku=http://127.0.0.1:2380",
+				"--auto-compaction-mode=periodic",
+				"--auto-compaction-retention=1h",
+				"--auto-compaction-retention=24h",
+			}
+			created := DockerCreateArgs(args)
+			if actual := created[len(created)-len(expected):]; !slices.Equal(actual, expected) {
+				t.Errorf("expected the container to run %v, got %v", expected, actual)
+			}
+
+			// the password is only ever given to etcd through its api
+			for _, arg := range created {
+				if strings.Contains(arg, "secret") {
+					t.Errorf("expected the password to be kept out of the container, found it in %q", arg)
+				}
+			}
+		})
+	}
+}
+
 // The cassandra start script is told the memory it sizes the heap from, and
 // where each volume is, so that cassandra reads its configuration, keeps its
 // data and finds its certificate wherever they are mounted rather than where

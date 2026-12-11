@@ -520,6 +520,50 @@ func TestElasticmqHasNoCredentials(t *testing.T) {
 	}
 }
 
+// Etcd's image is distroless, so its auth is turned on, its password changed and
+// its data exported, imported and reset from the image the plugin ships dumps to
+// s3 with, which every host already has, rather than from an image only these
+// commands would pull.
+func TestEtcdSidecarImageIsOnePluginShips(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	etcd, ok := loaded.Definition("etcd")
+	if !ok {
+		t.Fatal("expected an etcd definition")
+	}
+
+	commands := map[string]*definition.Command{
+		"hooks.post_create": etcd.Dokku.Hooks.PostCreate,
+		"secrets.password":  etcd.Dokku.Secrets["password"].Change,
+	}
+	for _, name := range []string{"export", "import", "reset"} {
+		command, declared := etcd.Dokku.Commands[name]
+		if !declared {
+			t.Errorf("expected etcd to declare %s", name)
+			continue
+		}
+		commands[name] = &command
+	}
+
+	for name, command := range commands {
+		if command == nil {
+			t.Errorf("expected etcd to declare %s", name)
+			continue
+		}
+
+		if command.Mode != definition.ModeSidecar {
+			t.Errorf("%s runs in mode %q rather than beside the service", name, command.Mode)
+		}
+
+		if command.Image != hostenv.S3BackupImage {
+			t.Errorf("%s runs in %q, which is not the image the plugin pulls (%q)", name, command.Image, hostenv.S3BackupImage)
+		}
+	}
+}
+
 // Qdrant serves http, which a linked app is handed the url of, and grpc beside
 // it. The http port comes first, so it is the one the url names and the first
 // an exposed service is given a host port for.
@@ -2934,6 +2978,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"elasticsearch-7":           {"config", "data"},
 		"elasticsearch-8":           {"config", "data"},
 		"elasticsearch-9":           {"config", "data"},
+		"etcd":                      {"data"},
 		"graphite":                  {"data/grafana", "data/whisper", "data/graphite-web/graphite.db", "config"},
 		"kafka":                     {"data", "config", "secrets", "tools"},
 		"mariadb":                   {"config", "data"},
