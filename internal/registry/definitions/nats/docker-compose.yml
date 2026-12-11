@@ -6,10 +6,11 @@ services:
     # arguments to the image's own entrypoint rather than a program of its own.
     # The credentials are read from a config file rather than given as --user
     # and --pass, where every user on the host could read the password in the
-    # process list for as long as the service runs
+    # process list for as long as the service runs. The path follows the config
+    # volume, so a service that moved it still starts on its own file
     command:
       - --config
-      - /etc/nats/dokku.conf
+      - "{{ .Target.config }}/dokku.conf"
 
     # the config alone: this is the core nats server without jetstream, so it
     # holds nothing across a restart and has nothing to dump

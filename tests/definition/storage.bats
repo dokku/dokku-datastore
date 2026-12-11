@@ -65,6 +65,13 @@ not_data() {
   # image's as it starts
   /usr/share/opensearch/plugins | /usr/share/opensearch/plugins/*) return 0 ;;
   */orbstack-root.crt | /etc/ssl/certs/ca-certificates.crt) return 0 ;;
+  # the logs and settings mongosh keeps for the commands the tests run with it
+  */.mongodb/mongosh/*) return 0 ;;
+  # written again each time documentdb starts: its toast compression setting,
+  # the psql settings, and the certificate the gateway makes for itself when
+  # it is given none
+  /home/documentdb/gateway/documentdb_toast_compression.conf | /home/documentdb/.psqlrc) return 0 ;;
+  /home/documentdb/.local/state/documentdb-gateway/tls/*) return 0 ;;
   esac
   return 1
 }
