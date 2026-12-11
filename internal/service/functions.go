@@ -1561,11 +1561,31 @@ func (e reservedServiceNameError) Is(target error) bool {
 	return target == ErrReservedServiceName
 }
 
+// reservedServiceAccountError names the refused service, the account it would
+// be created with and every prefix the datastore reserves
+type reservedServiceAccountError struct {
+	serviceName string
+	username    string
+	title       string
+	prefixes    []string
+}
+
+func (e reservedServiceAccountError) Error() string {
+	return fmt.Sprintf("service name %s would create the account %s, whose name %s reserves for accounts of its own. Account names may not start with: %s", e.serviceName, e.username, e.title, strings.Join(e.prefixes, ", "))
+}
+
+func (e reservedServiceAccountError) Is(target error) bool {
+	return target == ErrReservedServiceName
+}
+
 // CheckReservedServiceName refuses a name whose database would be one the
 // datastore keeps for itself. The database is named after the service with its
 // special characters replaced, so both are checked, and without regard to case,
-// since some datastores do not tell the two apart. Only a new service is checked:
-// one that already has such a name keeps working.
+// since some datastores do not tell the two apart. A name whose account, which a
+// datastore with users names after the service, would start with a prefix the
+// datastore keeps for its own accounts is refused as well, since that account
+// could never be used. Only a new service is checked: one that already has such
+// a name keeps working.
 func CheckReservedServiceName(d definition.Definition, serviceName string) error {
 	databaseName := SanitizeDatabaseName(serviceName)
 	for _, reserved := range d.Dokku.ReservedNames {
@@ -1576,6 +1596,18 @@ func CheckReservedServiceName(d definition.Definition, serviceName string) error
 		names := append([]string{}, d.Dokku.ReservedNames...)
 		sort.Strings(names)
 		return reservedServiceNameError{serviceName: serviceName, title: d.Dokku.Title, reserved: names}
+	}
+
+	users := d.Dokku.Users
+	if users == nil || len(users.ReservedPrefixes) == 0 {
+		return nil
+	}
+
+	username := d.WithDefaultAccount(definition.Scope{ServiceName: serviceName, Database: databaseName}).DefaultUsername
+	if _, reserved := users.ReservedPrefix(username); reserved {
+		prefixes := append([]string{}, users.ReservedPrefixes...)
+		sort.Strings(prefixes)
+		return reservedServiceAccountError{serviceName: serviceName, username: username, title: d.Dokku.Title, prefixes: prefixes}
 	}
 
 	return nil

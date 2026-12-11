@@ -20,7 +20,7 @@ cassandra)
   STATEMENT="SELECT key FROM system.local;"
   EXPECTED="local"
   ;;
-mongo)
+mongo | documentdb)
   STATEMENT="print('streamed')"
   EXPECTED="streamed"
   ;;

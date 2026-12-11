@@ -132,6 +132,13 @@ flavor_extension() {
   assert_output ""
 }
 
+# whether the next definition makes the accounts again rather than carrying
+# them in the data, as documentdb does for the postgres roles its gateway's
+# dumps never hold
+remakes_accounts() {
+  grep -q '^    remake_accounts: true' "$REPO_ROOT/internal/registry/definitions/$NEXT_DEFINITION/docker-compose.yml"
+}
+
 @test "($DEFINITION) an upgrade onto the next major carries the data across" {
   local extension
   extension="$(flavor_extension)"
@@ -151,12 +158,25 @@ flavor_extension() {
 
   # a role and a database beside the service's own, which the export
   # subcommand alone would leave behind
-  run "$(probe_path)" cluster "$SERVICE"
-  assert_success
+  local templates=""
+  if [[ "$PLUGIN" == "postgres" ]]; then
+    run "$(probe_path)" cluster "$SERVICE"
+    assert_success
 
-  # the template databases the image made, which come back as templates
-  local templates
-  templates="$("$(probe_path)" templates "$SERVICE")"
+    # the template databases the image made, which come back as templates
+    templates="$("$(probe_path)" templates "$SERVICE")"
+  fi
+
+  # a user and a database made in the service, which a definition that makes
+  # the accounts again makes from what was recorded of them
+  if remakes_accounts; then
+    run "$BIN" create-user "$PLUGIN" "$SERVICE" painter
+    assert_success
+    run "$BIN" create-database "$PLUGIN" "$SERVICE" atelier
+    assert_success
+    run "$(probe_path)" write-as "$SERVICE" painter "$(cat "$(service_root)/auth/painter")" atelier
+    assert_success
+  fi
 
   run --separate-stderr "$BIN" upgrade "$PLUGIN" "$SERVICE" --definition "$NEXT_DEFINITION" --restart-apps --force
   assert_success
@@ -169,6 +189,9 @@ flavor_extension() {
     refute_stderr --partial "exporting and importing it instead"
   else
     assert_output --partial "Importing the data"
+  fi
+  if remakes_accounts; then
+    assert_output --partial "Making the accounts of $SERVICE again"
   fi
 
   # a timescaledb whose catalog did not come back whole would refuse this, and
@@ -186,13 +209,26 @@ flavor_extension() {
   assert_success
   assert_output "known"
 
-  run --separate-stderr "$(probe_path)" read-cluster "$SERVICE"
-  assert_success
-  assert_output "probe_role:other"
+  if [[ "$PLUGIN" == "postgres" ]]; then
+    run --separate-stderr "$(probe_path)" read-cluster "$SERVICE"
+    assert_success
+    assert_output "probe_role:other"
 
-  run --separate-stderr "$(probe_path)" templates "$SERVICE"
-  assert_success
-  assert_output "$templates"
+    run --separate-stderr "$(probe_path)" templates "$SERVICE"
+    assert_success
+    assert_output "$templates"
+  fi
+
+  # the service's own account logged in to read the data above, and the user
+  # made in it logs in with the password it was given before
+  if remakes_accounts; then
+    run --separate-stderr "$(probe_path)" read-as "$SERVICE" painter "$(cat "$(service_root)/auth/painter")" atelier
+    assert_success
+    assert_output "known"
+
+    run "$BIN" info "$PLUGIN" "$SERVICE" --databases
+    assert_output --partial "atelier"
+  fi
 
   if [[ -n "$extension" ]]; then
     run --separate-stderr "$(probe_path)" has-extension "$SERVICE" "$extension"
@@ -221,9 +257,11 @@ flavor_extension() {
 
 @test "($DEFINITION) destroy removes data an upgrade kept aside" {
   # kept aside the way an upgrade leaves it, owned by the user the datastore
-  # writes as rather than by dokku
-  run docker container run --rm --volume "$(host_service_root):/service" "$IMAGE:$IMAGE_VERSION" \
-    sh -c "mkdir -p /service/data.$DEFINITION.20261001T000000/base && chown -R 999:999 /service/data.$DEFINITION.20261001T000000 && chmod 700 /service/data.$DEFINITION.20261001T000000"
+  # writes as rather than by dokku. As root and in a shell named outright, since
+  # not every image starts as root, and documentdb's entrypoint reads its
+  # arguments as options of its own rather than running them
+  run docker container run --rm --user 0 --entrypoint sh --volume "$(host_service_root):/service" "$IMAGE:$IMAGE_VERSION" \
+    -c "mkdir -p /service/data.$DEFINITION.20261001T000000/base && chown -R 999:999 /service/data.$DEFINITION.20261001T000000 && chmod 700 /service/data.$DEFINITION.20261001T000000"
   assert_success
 
   run "$BIN" destroy "$PLUGIN" "$SERVICE" --force

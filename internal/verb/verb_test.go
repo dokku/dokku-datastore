@@ -759,6 +759,8 @@ func TestResolveEveryDatabaseDumps(t *testing.T) {
 		{definition: "mariadb", verb: "import", extraArgs: []string{"--force"}, first: "dokku-mariadb-client", last: "--user=root", env: map[string]string{"MYSQL_PWD": "hunter3"}},
 		{definition: "mongo", verb: "export", extraArgs: []string{"--numParallelCollections=1"}, first: "mongodump", last: "--archive"},
 		{definition: "mongo", verb: "import", extraArgs: []string{"--numParallelCollections=1"}, first: "mongorestore", last: "local.*"},
+		{definition: "documentdb-pg18", verb: "export", extraArgs: []string{"--numParallelCollections=1"}, first: "dokku-documentdb", last: "--archive"},
+		{definition: "documentdb-pg18", verb: "import", extraArgs: []string{"--numParallelCollections=1"}, first: "dokku-documentdb", last: "local.*"},
 		{definition: "couchdb", verb: "export", first: "dokku-couchdb-export", last: "dokku-couchdb-export", env: map[string]string{"COUCHDB_ALL_DATABASES": "true", "COUCHDB_DATABASE": "lollipop"}},
 		{definition: "couchdb", verb: "import", first: "dokku-couchdb-import", last: "dokku-couchdb-import", env: map[string]string{"COUCHDB_ALL_DATABASES": "true", "COUCHDB_DATABASE": "lollipop"}},
 		{definition: "clickhouse", verb: "export", first: "dokku-clickhouse-export", last: "dokku-clickhouse-export", env: map[string]string{"DOKKU_CLICKHOUSE_ALL_DATABASES": "true", "DOKKU_CLICKHOUSE_DATABASE": "lollipop"}},

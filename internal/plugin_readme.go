@@ -334,6 +334,7 @@ func readmeUsage(input ReadmeInput) ([]string, error) {
 	sections = append(sections, readmeVolumeTargets(input.Data)...)
 	sections = append(sections, readmeMigrations(input.Data)...)
 	sections = append(sections, readmeReservedNames(input.Data)...)
+	sections = append(sections, readmeReservedPrefixes(input.Data)...)
 
 	definitionSections, err := readmeDefinitionSections(input.Data)
 	if err != nil {
@@ -768,6 +769,27 @@ func readmeReservedNames(data DocumentationData) []string {
 		fmt.Sprintf("A service's database is named after the service, with hyphens replaced by underscores. "+
 			"So that an app is never handed a database %s keeps for itself, `dokku %s` and `dokku %s` refuse a name that is, or whose database would be, one of %s, in any case. "+
 			"A service that already has such a name is not affected.", data.Title, data.Command("create"), data.Command("clone"), strings.Join(names, ", ")),
+	}
+}
+
+// readmeReservedPrefixes lists the starts of names an account cannot be given,
+// for a datastore that keeps some for accounts of its own
+func readmeReservedPrefixes(data DocumentationData) []string {
+	if len(data.ReservedPrefixes) == 0 {
+		return nil
+	}
+
+	prefixes := make([]string, 0, len(data.ReservedPrefixes))
+	for _, prefix := range data.ReservedPrefixes {
+		prefixes = append(prefixes, "`"+prefix+"`")
+	}
+	sort.Strings(prefixes)
+
+	return []string{
+		"### Reserved account names",
+		fmt.Sprintf("%s keeps every account whose name starts with %s for itself, in any case, and will not log one in. "+
+			"So that no account is made that could never be used, `dokku %s` refuses such a name, and `dokku %s` and `dokku %s` refuse a service whose own account, which is named after it, would have one. "+
+			"A service that already has such a name is not affected.", data.Title, strings.Join(prefixes, ", "), data.Command("create-user"), data.Command("create"), data.Command("clone")),
 	}
 }
 

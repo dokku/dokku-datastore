@@ -410,6 +410,33 @@ func TestReadmeReservedNames(t *testing.T) {
 	}
 }
 
+// The section is only written for a datastore that keeps starts of names for
+// accounts of its own, and lists every one of them.
+func TestReadmeReservedPrefixes(t *testing.T) {
+	t.Setenv("DOKKU_NO_COLOR", "1")
+	clearImageEnv(t)
+
+	for name, expected := range map[string]bool{"documentdb": true, "mongo": false} {
+		t.Run(name, func(t *testing.T) {
+			readme, err := Readme(ReadmeInput{
+				Commands: helpTestCommands(),
+				Data:     NewDocumentationData(DocumentationDataInput{Datastore: service.Datastores[name]}),
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+
+			if actual := strings.Contains(readme, "### Reserved account names"); actual != expected {
+				t.Errorf("expected the reserved account names section to be present to be %t, got %t", expected, actual)
+			}
+
+			if expected && !strings.Contains(readme, "`citus`, `documentdb`, `internal_role`, `pg`") {
+				t.Error("expected the section to list every reserved prefix")
+			}
+		})
+	}
+}
+
 // A definition's own sections are written only for the datastore that declares
 // them, after the ones every datastore has and before the docker pull section
 // the readme ends with.

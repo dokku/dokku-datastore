@@ -943,6 +943,47 @@ func TestOpensearchVersionsDifferOnlyInTheirImage(t *testing.T) {
 	}
 }
 
+// Documentdb publishes an image for each postgres major, which no other major's
+// image can read the cluster of, so each has a definition of its own. The tag
+// leads with the major the image is built on, which picks the definition, and
+// otherwise the two are the same.
+func TestDocumentdbVersionsDifferOnlyInTheirImage(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	for imageVersion, expected := range map[string]string{"pg17-1.2.0": "documentdb-pg17", "pg18-1.2.0": "documentdb-pg18", "": "documentdb-pg18"} {
+		found, err := loaded.For("documentdb", imageVersion)
+		if err != nil {
+			t.Fatalf("unable to select a definition: %s", err)
+		}
+
+		if found.Name != expected {
+			t.Errorf("expected %s for version %q, got %s", expected, imageVersion, found.Name)
+		}
+
+		if imageVersion != "" && found.DefaultImageVersion[:len("pgNN")] != imageVersion[:len("pgNN")] {
+			t.Errorf("expected %s to pin a tag of its own major, got %s", found.Name, found.DefaultImageVersion)
+		}
+	}
+
+	seventeen, _ := loaded.Definition("documentdb-pg17")
+	eighteen, _ := loaded.Definition("documentdb-pg18")
+
+	if seventeen.DefaultImage != eighteen.DefaultImage {
+		t.Errorf("expected both majors to run %s, got %s", eighteen.DefaultImage, seventeen.DefaultImage)
+	}
+
+	if !reflect.DeepEqual(seventeen.Rootfs, eighteen.Rootfs) {
+		t.Error("expected both majors to ship the same scripts")
+	}
+
+	if !reflect.DeepEqual(seventeen.Service, eighteen.Service) || !reflect.DeepEqual(seventeen.Configs, eighteen.Configs) || !reflect.DeepEqual(seventeen.Dokku, eighteen.Dokku) {
+		t.Error("expected both majors to declare the same service")
+	}
+}
+
 // Solr moved where it keeps its cores in eight, which is the whole reason the
 // two lines have definitions of their own: the same data directory has to be
 // mounted somewhere different.
@@ -1067,6 +1108,8 @@ func TestTagMajor(t *testing.T) {
 		{version: "0.8.6-pg17-trixie", prefix: "pg", expected: 17, ok: true},
 		{version: "2.30.1-pg17", prefix: "pg", expected: 17, ok: true},
 		{version: "latest-pg18", prefix: "pg", expected: 18, ok: true},
+		// documentdb leads with the postgres major, before its own version
+		{version: "pg17-1.2.0", prefix: "pg", expected: 17, ok: true},
 		// the leading number is the extension's own version, which is what
 		// used to be read as the major
 		{version: "0.8.6", prefix: "pg", expected: 0, ok: true},
@@ -1375,6 +1418,74 @@ func TestTimescaledbMakesItsCertificateInThePostgresImage(t *testing.T) {
 	}
 }
 
+// The documentdb image ships neither mongodump nor mongorestore, so its dumps are
+// made and loaded beside it in the mongo image. It is held to the tag the mongo
+// definition pins, so that a host running both pulls one image rather than two;
+// a dependabot bump of the mongo Dockerfile fails here until the commands are
+// moved with it.
+func TestDocumentdbDumpsInTheImageTheMongoDefinitionPins(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	mongo, ok := loaded.Definition("mongo")
+	if !ok {
+		t.Fatal("expected a mongo definition")
+	}
+	expected := mongo.DefaultImage + ":" + mongo.DefaultImageVersion
+
+	for _, name := range []string{"documentdb-pg17", "documentdb-pg18"} {
+		t.Run(name, func(t *testing.T) {
+			documentdb, ok := loaded.Definition(name)
+			if !ok {
+				t.Fatalf("expected a %s definition", name)
+			}
+
+			commands := map[string]*definition.Command{}
+			for _, verb := range []string{"export", "import"} {
+				command, declared := documentdb.Dokku.Commands[verb]
+				if !declared {
+					t.Fatalf("expected %s to declare %s", name, verb)
+				}
+				commands[verb] = &command
+				commands[verb+".all_databases"] = command.AllDatabases
+			}
+			commands["upgrade.export"] = documentdb.Dokku.Upgrade.Export
+			commands["upgrade.import"] = documentdb.Dokku.Upgrade.Import
+
+			// a dump made through the gateway holds none of the accounts, so a
+			// service migrated onto this definition has them made again
+			if !documentdb.Dokku.Upgrade.Migrate || !documentdb.Dokku.Upgrade.RemakeAccounts {
+				t.Errorf("expected %s to migrate a service moved onto it and make its accounts again", name)
+			}
+
+			for verb, command := range commands {
+				if command == nil {
+					t.Errorf("expected %s to declare %s", name, verb)
+					continue
+				}
+
+				if command.Mode != definition.ModeSidecar {
+					t.Errorf("%s runs in mode %q rather than beside the service", verb, command.Mode)
+				}
+
+				if command.Image != expected {
+					t.Errorf("expected %s to run in %s, got %q; update %s/docker-compose.yml", verb, expected, command.Image, name)
+				}
+
+				// the password is handed over in the environment, and from there
+				// in a config file, rather than as an argument
+				for _, arg := range command.Exec {
+					if strings.Contains(arg, ".Password") || strings.Contains(arg, ".Secret") {
+						t.Errorf("expected %s to keep the password out of its arguments, found %q", verb, arg)
+					}
+				}
+			}
+		})
+	}
+}
+
 // Solr's default image is a tenth major version, and there is no definition
 // named for it, so it takes the newest line rather than erroring or taking the
 // oldest.
@@ -1657,6 +1768,7 @@ func TestEveryDatastoreWithManyDatabasesExportsThemAll(t *testing.T) {
 		"cassandra":  true,
 		"clickhouse": true,
 		"couchdb":    true,
+		"documentdb": true,
 		"mariadb":    true,
 		"mongo":      true,
 		"mysql":      true,
@@ -2764,15 +2876,18 @@ func TestExtraArgsAreDeclaredWhereTheToolReadsThem(t *testing.T) {
 	}
 
 	accepts := map[string]bool{
-		"mariadb":     true,
-		"mongo":       true,
-		"mysql":       true,
-		"postgres-14": true,
-		"postgres-15": true,
-		"postgres-16": true,
-		"postgres-17": true,
-		"postgres-18": true,
-		"postgres-19": true,
+		// mongo's own mongodump and mongorestore, run beside the service
+		"documentdb-pg17": true,
+		"documentdb-pg18": true,
+		"mariadb":         true,
+		"mongo":           true,
+		"mysql":           true,
+		"postgres-14":     true,
+		"postgres-15":     true,
+		"postgres-16":     true,
+		"postgres-17":     true,
+		"postgres-18":     true,
+		"postgres-19":     true,
 		// the flavors run the same pg_dump and pg_restore, timescaledb's
 		// restore stopping its background workers around it as well
 
@@ -2974,6 +3089,8 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"cassandra":                 {"data", "config", "certs"},
 		"clickhouse":                {"config", "data"},
 		"couchdb":                   {"config", "data"},
+		"documentdb-pg17":           {"data"},
+		"documentdb-pg18":           {"data"},
 		"elasticmq":                 {"config/elasticmq.conf", "data"},
 		"elasticsearch-7":           {"config", "data"},
 		"elasticsearch-8":           {"config", "data"},
@@ -3507,6 +3624,7 @@ func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 		"cassandra":  {makes: true, users: true},
 		"clickhouse": {makes: true, users: true},
 		"couchdb":    {makes: true, users: true},
+		"documentdb": {makes: true, users: true},
 		"kafka":      {users: true},
 		"mariadb":    {makes: true, users: true},
 		"mongo":      {makes: true, users: true},

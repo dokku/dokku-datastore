@@ -93,6 +93,16 @@ logs_in() {
     docker container exec "$container" mongosh --quiet -u admin -p "$password" \
       --authenticationDatabase admin admin --eval 1 >/dev/null
     ;;
+  # every account is a postgres role the gateway logs in, whichever database
+  # the url names
+  documentdb:password)
+    docker container exec "$container" mongosh --quiet -u "$SERVICE" -p "$password" \
+      "mongodb://127.0.0.1:10260/$database" --eval 1 >/dev/null
+    ;;
+  documentdb:root_password)
+    docker container exec "$container" mongosh --quiet -u admin -p "$password" \
+      mongodb://127.0.0.1:10260/admin --eval 1 >/dev/null
+    ;;
   redis:password)
     [[ "$(docker container exec --env "REDISCLI_AUTH=$password" "$container" redis-cli --no-auth-warning ping)" == PONG ]]
     ;;

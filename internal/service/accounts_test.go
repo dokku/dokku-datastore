@@ -180,6 +180,19 @@ func TestValidateNewUser(t *testing.T) {
 		})
 	}
 
+	// documentdb's gateway will not log in an account starting with pg, so one
+	// is never made
+	documentdb := datastoreNamed(t, "documentdb")
+	withAccountService(t, documentdb, nil, nil)
+	for _, user := range []string{"pgcache", "documentdb_app", "citus", "internal_role_x"} {
+		if err := ValidateNewUser(documentdb, "lollipop", user); err == nil || !strings.Contains(err.Error(), "keeps for accounts of its own") {
+			t.Errorf("expected documentdb to refuse %s, got %v", user, err)
+		}
+	}
+	if err := ValidateNewUser(documentdb, "lollipop", "painter"); err != nil {
+		t.Errorf("expected documentdb to accept painter, got %s", err)
+	}
+
 	// a datastore with no users has none to make
 	solr := datastoreNamed(t, "solr")
 	if err := ValidateNewUser(solr, "lollipop", "painter"); err == nil || !strings.Contains(err.Error(), "does not support creating users") {
@@ -248,6 +261,7 @@ func TestAccountURLOfTheServicesOwnIsUnchanged(t *testing.T) {
 	expected := map[string]string{
 		"clickhouse": "clickhouse://lollipop:hunter2-password@dokku-clickhouse-lollipop:9000/lollipop",
 		"couchdb":    "http://lollipop:hunter2-password@dokku-couchdb-lollipop:5984/lollipop",
+		"documentdb": "mongodb://lollipop:hunter2-password@dokku-documentdb-lollipop:10260/lollipop",
 		"mariadb":    "mysql://mariadb:hunter2-password@dokku-mariadb-lollipop:3306/lollipop",
 		"mongo":      "mongodb://lollipop:hunter2-password@dokku-mongo-lollipop:27017/lollipop",
 		"mysql":      "mysql://mysql:hunter2-password@dokku-mysql-lollipop:3306/lollipop",
@@ -287,6 +301,9 @@ func TestAccountURL(t *testing.T) {
 		// every account authenticates against the service's own database
 		{name: "mongo", account: Account{Database: "paintshop", User: "painter"}, expected: "mongodb://painter:brush@dokku-mongo-lollipop:27017/paintshop?authSource=lollipop"},
 		{name: "mongo", account: Account{User: "painter"}, expected: "mongodb://painter:brush@dokku-mongo-lollipop:27017/lollipop"},
+		// every account is the cluster's rather than a database's, so none
+		// names where to authenticate
+		{name: "documentdb", account: Account{Database: "paintshop", User: "painter"}, expected: "mongodb://painter:brush@dokku-documentdb-lollipop:10260/paintshop"},
 		{name: "couchdb", account: Account{Database: "paintshop", User: "painter"}, expected: "http://painter:brush@dokku-couchdb-lollipop:5984/paintshop"},
 		{name: "clickhouse", account: Account{Database: "paintshop", User: "painter"}, expected: "clickhouse://painter:brush@dokku-clickhouse-lollipop:9000/paintshop"},
 		{name: "rabbitmq", account: Account{Database: "paintshop", User: "painter"}, expected: "amqp://painter:brush@dokku-rabbitmq-lollipop:5672/paintshop"},

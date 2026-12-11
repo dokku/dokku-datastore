@@ -248,6 +248,10 @@ func ValidateNewUser(s *Datastore, serviceName string, name string) error {
 		}
 	}
 
+	if prefix, reserved := users.ReservedPrefix(name); reserved {
+		return fmt.Errorf("%s starts with %s, which the %s datastore keeps for accounts of its own", name, prefix, s.Definition.Dokku.Plugin)
+	}
+
 	if slices.Contains(Users(s, serviceName), name) {
 		return fmt.Errorf("service %s already has a user %s", serviceName, name)
 	}
@@ -376,6 +380,37 @@ func (s *Datastore) CreateDatabase(ctx context.Context, serviceName string, name
 	}
 
 	return recordFile(Folders(s, serviceName).Databases, name, name)
+}
+
+// RemakeAccounts makes the accounts of a running service again on a data
+// directory that holds none of them, which is what an export and import that
+// carries no accounts leaves a migrated service with: the service's own, by
+// running the post_create hook that made it, and then every user and every
+// database made in the service, each with the password and the name already
+// recorded for it, so that nothing an app was handed changes.
+func (s *Datastore) RemakeAccounts(ctx context.Context, serviceName string) error {
+	if err := s.RunPostCreate(ctx, serviceName); err != nil {
+		return fmt.Errorf("unable to make the account of %s again: %w", serviceName, err)
+	}
+
+	if users := s.Definition.Dokku.Users; users != nil {
+		for _, user := range CreatedUsers(s, serviceName) {
+			password := UserPassword(s, serviceName, user)
+			if err := s.runAccountCommand(ctx, serviceName, definition.UsersCreateName, users.Create, map[string]string{"user": user}, password); err != nil {
+				return fmt.Errorf("unable to make user %s again: %w", user, err)
+			}
+		}
+	}
+
+	if databases := s.Definition.Dokku.Databases; databases.Makes() {
+		for _, database := range CreatedDatabases(s, serviceName) {
+			if err := s.runAccountCommand(ctx, serviceName, definition.DatabasesCreateName, databases.Create, map[string]string{"database": database}, ""); err != nil {
+				return fmt.Errorf("unable to make database %s again: %w", database, err)
+			}
+		}
+	}
+
+	return nil
 }
 
 // DestroyDatabase removes a database made in a running service, and forgets it

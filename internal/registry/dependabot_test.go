@@ -99,9 +99,10 @@ func TestEveryDefinitionIsWatchedByDependabot(t *testing.T) {
 // How that is held depends on how the image writes its tags. Where the major
 // leads the tag, as 17.11 and 17-3.5 do, dependabot reads it as the semver
 // major and an ignore of semver-major updates holds it. Where the major is a
-// suffix, as 0.8.6-pg17 is, dependabot only ever moves a tag to one with the
-// same suffix, and nothing more is needed - an ignore there would stop a major
-// of the extension itself, which is not one of postgres's.
+// suffix, as 0.8.6-pg17 is, or a prefix written as a word, as pg17-1.2.0 is,
+// dependabot only ever moves a tag to one with the same suffix or prefix, and
+// nothing more is needed - an ignore there would stop a major of the image's
+// own, which is not one of postgres's.
 func TestAnOlderVariantIsHeldInsideItsMajorByDependabot(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -142,9 +143,9 @@ func TestAnOlderVariantIsHeldInsideItsMajorByDependabot(t *testing.T) {
 				checked++
 				t.Run(name, func(t *testing.T) {
 					found, _ := loaded.Definition(name)
-					if majorInSuffix(found.DefaultImageVersion, parseVariant(name)) {
+					if majorBesideVersion(found.DefaultImageVersion, parseVariant(name)) {
 						if _, ignored := ignoresMajors[name]; ignored {
-							t.Errorf("carries its major in the suffix of %s, so ignoring semver-major updates would only stop the image's own majors",
+							t.Errorf("carries its major beside the version in %s, so ignoring semver-major updates would only stop the image's own majors",
 								found.DefaultImageVersion)
 						}
 						return
@@ -164,13 +165,44 @@ func TestAnOlderVariantIsHeldInsideItsMajorByDependabot(t *testing.T) {
 	}
 }
 
-// majorInSuffix reports whether a tag carries a definition's major after its
-// leading version, the way 0.8.6-pg17 does, rather than leading with it.
-func majorInSuffix(imageVersion string, found variant) bool {
+// majorBesideVersion reports whether a tag carries a definition's major as a
+// part of its own beside the version, after it the way 0.8.6-pg17 does or
+// before it the way pg17-1.2.0 does, rather than as the version's leading
+// number. Dependabot reads such a part as the tag's suffix or prefix, which it
+// never changes.
+func majorBesideVersion(imageVersion string, found variant) bool {
 	if found.prefix == "" {
 		return false
 	}
 
 	parts := strings.Split(imageVersion, "-")
-	return slices.Contains(parts[1:], found.prefix+strconv.Itoa(found.major))
+	return len(parts) > 1 && slices.Contains(parts, found.prefix+strconv.Itoa(found.major))
+}
+
+// A major written as a word beside the version is one dependabot never changes,
+// whichever side of the version it is on, and a tag that leads with the major as
+// a number is not.
+func TestMajorBesideVersion(t *testing.T) {
+	tests := []struct {
+		version  string
+		name     string
+		expected bool
+	}{
+		{version: "0.8.6-pg17", name: "postgres-pgvector-pg17", expected: true},
+		{version: "0.8.6-pg17-trixie", name: "postgres-pgvector-pg17", expected: true},
+		{version: "pg17-1.2.0", name: "documentdb-pg17", expected: true},
+		{version: "17-3.5", name: "postgres-postgis-pg17", expected: false},
+		{version: "17.11", name: "postgres-17", expected: false},
+		// a tag that is nothing but the major has no version to hold beside
+		{version: "pg17", name: "postgres-pgvector-pg17", expected: false},
+		{version: "pg18-1.2.0", name: "documentdb-pg17", expected: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name+":"+test.version, func(t *testing.T) {
+			if actual := majorBesideVersion(test.version, parseVariant(test.name)); actual != test.expected {
+				t.Errorf("expected %t, got %t", test.expected, actual)
+			}
+		})
+	}
 }

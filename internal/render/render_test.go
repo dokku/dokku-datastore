@@ -602,6 +602,76 @@ func TestQdrantEnvironment(t *testing.T) {
 	}
 }
 
+// Documentdb makes its admin account from the root password when it makes the
+// data directory, and is told where that directory is, inside the data volume
+// rather than the volume itself, so that it keeps its cluster wherever the
+// volume is mounted and apart from what a sidecar's image mounts there. It is told not to report its use, and
+// the service's own password never reaches the container, since the service's
+// account is made through the server once it runs.
+func TestDocumentdbEnvironment(t *testing.T) {
+	loaded, err := registry.Load(registry.LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	for _, name := range []string{"documentdb-pg17", "documentdb-pg18"} {
+		documentdb, ok := loaded.Definition(name)
+		if !ok {
+			t.Fatalf("expected a %s definition", name)
+		}
+
+		tests := []struct {
+			name     string
+			target   map[string]string
+			dataPath string
+		}{
+			{name: "nothing set", dataPath: "/data/cluster"},
+			{name: "a moved volume", target: map[string]string{"data": "/dokku-data"}, dataPath: "/dokku-data/cluster"},
+		}
+
+		for _, test := range tests {
+			t.Run(name+" "+test.name, func(t *testing.T) {
+				args, err := ContainerArgs(Input{
+					Definition: documentdb,
+					Scope: definition.Scope{
+						ServiceName:   "lollipop",
+						ContainerName: "dokku.documentdb.lollipop",
+						Host:          "dokku-documentdb-lollipop",
+						Image:         documentdb.DefaultImage,
+						ImageVersion:  documentdb.DefaultImageVersion,
+						HostRoot:      "/var/lib/dokku/services/documentdb/lollipop",
+						ServiceRoot:   "/var/lib/dokku/services/documentdb/lollipop",
+						Target:        test.target,
+						Port:          map[string]int{"native": 10260},
+						Secret:        map[string]string{"password": "service-secret", "root_password": "root-secret"},
+					},
+				})
+				if err != nil {
+					t.Fatalf("unable to render: %s", err)
+				}
+
+				expected := map[string]string{
+					"USERNAME":                   "admin",
+					"PASSWORD":                   "root-secret",
+					"DATA_PATH":                  test.dataPath,
+					"DOCUMENTDB_USAGE_TELEMETRY": "false",
+				}
+				for key, value := range expected {
+					if actual := args.Env[key]; actual != value {
+						t.Errorf("expected %s=%q, got %q", key, value, actual)
+					}
+				}
+
+				for _, arg := range DockerCreateArgs(args) {
+					if strings.Contains(arg, "service-secret") {
+						t.Errorf("expected the service's password to be kept out of the container, found it in %q", arg)
+					}
+				}
+			})
+		}
+	}
+}
+
 // Etcd is given every setting as a flag, since it refuses to start when a flag
 // and its ETCD_ variable are both set. It is told where its data volume is, so
 // that it keeps its data wherever the volume is mounted, and to compact its

@@ -145,7 +145,7 @@ The practical consequence is the ordinary one for plugins: install only plugins 
 
 ## Datastores split by major version
 
-A datastore whose data format changes between major versions has more than one definition - `postgres-14` through `postgres-19`, `solr-7` and `solr-8` - because they are not interchangeable: no postgres major reads another's cluster, and postgres moved its data directory up one level in eighteen, so the same bind mount points at an empty directory under the other definition.
+A datastore whose data format changes between major versions has more than one definition - `postgres-14` through `postgres-19`, `solr-7` and `solr-8`, `documentdb-pg17` and `documentdb-pg18` - because they are not interchangeable: no postgres major reads another's cluster, and postgres moved its data directory up one level in eighteen, so the same bind mount points at an empty directory under the other definition.
 
 A service records which one it was created with, in a `DEFINITION` file beside its `IMAGE` and `IMAGE_VERSION`, and keeps it. A release that adds a newer definition does not move services that already exist onto it, and a service created before this file existed takes the definition its recorded image version resolves to.
 
@@ -194,7 +194,7 @@ dokku-datastore upgrade postgres db --definition postgres-18 --restart-apps
 dokku-datastore upgrade postgres db --definition postgres-19 --restart-apps --force
 ```
 
-The upgrade is refused without `--restart-apps`, before anything is touched. The service's data directory is moved aside to `data.<definition>.<timestamp>` under the service root, and the new definition starts from an empty one. The data is then carried across by the step the new definition declares under `x-dokku.upgrade.from.<definition>` for the one the service is moved off, where there is one: each of `postgres-15` through `postgres-18` runs `pg_upgrade` from `tianon/postgres-upgrade:<old>-to-<new>` for a service moved off any older one, such as `tianon/postgres-upgrade:15-to-18` for one moved off `postgres-15`. `tianon/postgres-upgrade` no longer rebuilds the `14-to-*` images, so the steps off `postgres-14` are kept only while those tags can still be pulled and may run a patch release behind the newer major's, and a service moved off `postgres-14` onto anything past `postgres-18` is always exported and imported. `postgres-19` declares no step yet, since `tianon/postgres-upgrade` publishes no pair onto nineteen, so a service moved onto it is exported and imported. Anywhere else the data is exported from the old definition and imported into the new one, which the upgrade asks about first: once every other check has passed and before anything is touched, it says the data will be exported and imported and asks to go ahead, and changes nothing if the answer is no or there is nobody to answer. `--force` goes ahead without asking. A step that fails is undone, and is only followed by an export and an import when the upgrade was given `--force`. Only the pairs onto eighteen are published for arm64, so on an arm64 host a move onto an older major fails its step and needs `--force` to fall back. A definition declares `x-dokku.upgrade.export` and `x-dokku.upgrade.import` for that where its `export` and `import` dump less than everything the service holds: postgres's dump the service's own database, so a migration uses `pg_dumpall` instead, which carries every database and role. The pair is used when the old definition declares the export and the new one the import, and otherwise the `export` and `import` subcommands are, which is why a definition that migrates has to implement both. Neither is given the service's `export-args` or `import-args`, which shape a dump an operator asked for rather than one that has to carry everything. A step is given the directory the old data was moved to as `{{ .PreviousData }}`, relative to the service root, and nothing but a step may name it.
+The upgrade is refused without `--restart-apps`, before anything is touched. The service's data directory is moved aside to `data.<definition>.<timestamp>` under the service root, and the new definition starts from an empty one. The data is then carried across by the step the new definition declares under `x-dokku.upgrade.from.<definition>` for the one the service is moved off, where there is one: each of `postgres-15` through `postgres-18` runs `pg_upgrade` from `tianon/postgres-upgrade:<old>-to-<new>` for a service moved off any older one, such as `tianon/postgres-upgrade:15-to-18` for one moved off `postgres-15`. `tianon/postgres-upgrade` no longer rebuilds the `14-to-*` images, so the steps off `postgres-14` are kept only while those tags can still be pulled and may run a patch release behind the newer major's, and a service moved off `postgres-14` onto anything past `postgres-18` is always exported and imported. `postgres-19` declares no step yet, since `tianon/postgres-upgrade` publishes no pair onto nineteen, so a service moved onto it is exported and imported. Anywhere else the data is exported from the old definition and imported into the new one, which the upgrade asks about first: once every other check has passed and before anything is touched, it says the data will be exported and imported and asks to go ahead, and changes nothing if the answer is no or there is nobody to answer. `--force` goes ahead without asking. A step that fails is undone, and is only followed by an export and an import when the upgrade was given `--force`. Only the pairs onto eighteen are published for arm64, so on an arm64 host a move onto an older major fails its step and needs `--force` to fall back. A definition declares `x-dokku.upgrade.export` and `x-dokku.upgrade.import` for that where its `export` and `import` dump less than everything the service holds: postgres's dump the service's own database, so a migration uses `pg_dumpall` instead, which carries every database and role. The pair is used when the old definition declares the export and the new one the import, and otherwise the `export` and `import` subcommands are, which is why a definition that migrates has to implement both. A definition whose export holds none of the service's accounts declares `x-dokku.upgrade.remake_accounts`, and a migration onto it by export and import makes them again once the service is running on its empty data directory and before the data is imported: the service's own account by running the `post_create` hook that made it, and every user and database made in the service from the password and name recorded for it. DocumentDB declares it, since its accounts are postgres roles that a dump made through its gateway never holds. Neither is given the service's `export-args` or `import-args`, which shape a dump an operator asked for rather than one that has to carry everything. A step is given the directory the old data was moved to as `{{ .PreviousData }}`, relative to the service root, and nothing but a step may name it.
 
 A migration the new image cannot restore is also refused before anything is touched. The old definition declares `x-dokku.upgrade.requires`, which runs against the running service and prints what its data needs, and the new one declares `x-dokku.upgrade.check`, which runs in a container of the new image, reads that on stdin, and fails when the image cannot hold the data. The pair is used when the old definition declares the requires and the new one the check. Every postgres definition declares both: timescaledb only restores a dump into the version of the extension that made it, so an upgrade onto an image that installs another version is refused until the two match.
 
@@ -528,6 +528,31 @@ Etcd keeps every revision of every key until its history is compacted, and does 
 dokku etcd:create lollipop --config-options "--auto-compaction-retention=24h"
 ```
 
+## DocumentDB
+
+DocumentDB is the open source mongodb compatible document database built on postgres, run from `ghcr.io/documentdb/documentdb/documentdb-local`. The image is built on one postgres major, and no major reads another's cluster, so there is a definition for each: `documentdb-pg17` and `documentdb-pg18`, the newest, which a create naming no version lands on. A service serves the mongodb protocol on port 10260, and keeps its postgres on the container's own loopback. A linked app is given a `mongodb://` url in `DOCUMENTDB_URL`, which any mongodb driver reads.
+
+```shell
+dokku documentdb:create lollipop
+dokku documentdb:link lollipop playground
+
+# on the postgres 17 image, whose tags are written pg17-<version>
+dokku documentdb:create lollipop --image-version pg17-1.2.0
+```
+
+DocumentDB gives an account either every database to read and write along with the server to manage, or every database to read, and has no role that reaches only some databases. A service is created with an `admin` account and one named after the service, as mongo's are, and each account made in it with `create-user` is given the first, so every account a service holds can read and write every database it holds, the same as `admin`. The accounts are postgres roles, made through DocumentDB's own sql api inside the container, since the gateway does not let even `admin` make one. A database is made the first time it is written to, so `create-database` only records its name. The gateway will not log in an account whose name starts with `citus`, `documentdb`, `internal_role` or `pg`, so `create-user` refuses one, and `create` and `clone` refuse a service whose own account would have such a name.
+
+The gateway accepts plain and tls connections on the same port, and the url a linked app is given does not ask for tls. An app that wants tls adds `tls=true` to the url, along with `tlsAllowInvalidCertificates=true`, since the server presents a self-signed certificate it makes itself. The image reports its use to DocumentDB unless told otherwise, so every service is created with `DOCUMENTDB_USAGE_TELEMETRY=false`.
+
+The image ships `mongosh` but neither `mongodump` nor `mongorestore`, so `export` and `import` run them beside the service in the `mongo` image, at the tag the mongo definition pins, and take `--all-databases` and extra arguments as mongo's do. They are handed the password in a config file rather than as an argument, so it never shows in the host's process list. `reset` drops the database, and the accounts, which belong to the server rather than to a database, are kept.
+
+```shell
+dokku documentdb:export lollipop > data.dump
+dokku documentdb:import lollipop < data.dump
+```
+
+`upgrade --definition documentdb-pg18` moves a service off `documentdb-pg17` by exporting every database and importing it into an empty cluster, as [migrating data between definitions](#migrating-data-between-definitions) describes. A dump made through the gateway holds none of the accounts, so the service's own account and every user and database made in it are made again, with the passwords they had, before the data is imported.
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -819,7 +844,7 @@ They may be given at `create`, `clone` and `upgrade` as well, with `--volume-tar
 dokku-datastore create redis lollipop --volume-target data=/srv/redis
 ```
 
-Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, etcd's data, the certificates postgres serves and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
+Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, etcd's data, documentdb's cluster, the certificates postgres serves and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
 
 Some targets are refused before anything is written:
 
@@ -896,13 +921,14 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka, qdrant, elasticmq and etcd have no databases, so they refuse the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, documentdb, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka, qdrant, elasticmq and etcd have no databases, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
 - postgres dumps each database as plain sql rather than in `pg_dump`'s own format, which is loaded with `psql` rather than `pg_restore`. Each database is dropped and made again with the owner, encoding, locale and grants it had. The templates are left out, as is the `postgres` database unless it is the service's own. `pg_dumpall` is not used, since loading its roles would set the `postgres` password back to the one the dump was taken with.
 - mysql and mariadb dump every database but `mysql`, `sys`, `information_schema` and `performance_schema`, as root. Each database is dropped and made again as it is loaded.
 - mongo dumps every database as the admin account. `mongodump` cannot leave a database out of such a dump, so `admin`, `config` and `local` are left out when it is loaded instead.
+- documentdb dumps every database as the service's account, which reaches every one, and leaves out `admin`, `config` and `local` when it is loaded, as mongo does. The accounts are not in the dump.
 - couchdb dumps every database whose name does not start with `_`, keyed by name.
 - clickhouse backs up every database but the ones it keeps for itself, under the names they have, leaving out `default` when it holds no tables. Every database is restored beside the live one before any is swapped in, so an archive that fails to restore leaves them all as they were.
 
@@ -973,6 +999,7 @@ How the data is deleted is up to each datastore:
 - postgres drops the database, ending the sessions in it, and creates it again with the owner, encoding and locale it had. The extensions it had, such as `vector`, `postgis` or `timescaledb`, are created again at the image's default version, in the `public` schema. Settings made with `ALTER DATABASE` and grants on the database itself are not kept.
 - mysql and mariadb drop the database, ending the sessions in it, and create it again with the character set and collation it had. Grants on the database are kept.
 - mongo drops the database. The service account is kept, since mongo stores accounts apart from the database they belong to.
+- documentdb drops the database. Every account is kept, since they belong to the server rather than to a database.
 - redis, valkey and memcached flush every key.
 - clickhouse drops the database and creates it again as it was declared.
 - omnisci drops every view and table in the database.
@@ -1017,7 +1044,7 @@ dokku mysql:set lollipop import-args -- "--max-allowed-packet=1G"
 dokku mysql:set lollipop export-args
 ```
 
-A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres and mongo do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant, elasticmq and etcd dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
+A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres, mongo and documentdb do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant, elasticmq and etcd dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
 
 ## Clickhouse export and import
 
@@ -1253,6 +1280,13 @@ dokku-datastore create mysql mysql
 dokku-datastore create mysql information-schema
 ```
 
+A datastore whose server keeps the starts of some names for accounts of its own lists them in `x-dokku.users.reserved_prefixes`. `create-user` refuses an account whose name starts with one, in any case, and `create` and `clone` refuse a service whose own account, which is named after it, would. DocumentDB's gateway will not log in an account starting with `citus`, `documentdb`, `internal_role` or `pg`, so a `pgcache` service would be made with an account nothing could use.
+
+```shell
+# refused, and lists every prefix documentdb reserves
+dokku-datastore create documentdb pgcache
+```
+
 Only the databases a datastore uses for itself are reserved. A default database that works as a service's own, such as postgres' `postgres` or clickhouse's `default`, is not. A service that already has a reserved name is left as it is, and every command but `create` and `clone` works on it as before.
 
 ## Service passwords
@@ -1277,7 +1311,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra and etcd change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra, etcd and documentdb change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 
@@ -1688,12 +1722,13 @@ dokku postgres:info lollipop --users
 
 `create-user` generates a password the way `create` does when none is given, and one of your own may follow the user name. `set-user-password` gives a user a new one, generated the same way when none is given, and rewrites the url of every app linked as that user, restarting it unless `--no-restart` is given. The apps linked as any other user hold nothing the change touches and are left alone, and the same is true of the password of the user the service was created with, which is still changed with `set lollipop password`. `destroy-database` and `destroy-user` remove what was made, asking first unless `--force` is given, and refuse while an app is linked to it. The database and user a service was created with are only removed with the service. A name may only contain lowercase letters, digits and `_`, start with a letter or `_`, and be at most 32 characters long, and the names a datastore keeps for itself are refused.
 
-Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. A cassandra user is a role granted every permission on every keyspace the service holds, but cannot manage roles. Users and databases are made by the `cassandra` superuser, which logs in with the service's root password. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
+Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. A cassandra user is a role granted every permission on every keyspace the service holds, but cannot manage roles. Users and databases are made by the `cassandra` superuser, which logs in with the service's root password. A documentdb user is the exception: documentdb has no role reaching only some databases, so each is given every database and the server to manage, the same as its `admin` account. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
 
 | datastore                                   | databases                                  | users |
 | ------------------------------------------- | ------------------------------------------ | ----- |
 | cassandra                                   | keyspaces, made with `create-database`     | yes   |
 | clickhouse, couchdb, mariadb, mongo, mysql  | made with `create-database`                | yes   |
+| documentdb                                  | made with `create-database`                | yes   |
 | omnisci, postgres and every postgres flavor | made with `create-database`                | yes   |
 | artemis, kafka, opensearch                  | none                                       | yes   |
 | rabbitmq                                    | vhosts, made with `create-database`        | yes   |

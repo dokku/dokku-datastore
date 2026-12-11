@@ -505,6 +505,22 @@ func (d *Databases) Makes() bool {
 	return d != nil && d.Fixed == 0
 }
 
+// ReservedPrefix returns the reserved prefix an account name starts with, in
+// any case, and whether it starts with one at all.
+func (u *Users) ReservedPrefix(name string) (string, bool) {
+	if u == nil {
+		return "", false
+	}
+
+	for _, prefix := range u.ReservedPrefixes {
+		if len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix) {
+			return prefix, true
+		}
+	}
+
+	return "", false
+}
+
 // Users is how a service is given accounts beside its own.
 type Users struct {
 	// Default is the account the service was created with, which a link is
@@ -517,6 +533,12 @@ type Users struct {
 	// Reserved are the accounts the datastore keeps for itself, which an
 	// account cannot be made as.
 	Reserved []string `yaml:"reserved"`
+
+	// ReservedPrefixes are the starts of names the datastore keeps for
+	// accounts of its own, which no account can be made with, in any case.
+	// Documentdb's gateway refuses to log in a role whose name starts with pg,
+	// so an account named pgcache would be made and could never be used.
+	ReservedPrefixes []string `yaml:"reserved_prefixes"`
 
 	// Create makes an account, named as {{ .Args.user }} with the password as
 	// {{ .NewSecret }}, and gives it access to every database the service
@@ -659,6 +681,14 @@ type Upgrade struct {
 	// what one writes is what the other reads.
 	Export *Command `yaml:"export"`
 	Import *Command `yaml:"import"`
+
+	// RemakeAccounts is true when the export a service is migrated with
+	// carries none of its accounts, so that the definition it is moved onto
+	// has to make them again before the data is imported: the service's own,
+	// by running the post_create hook, and every user and database made in
+	// it, from the passwords recorded for them. Documentdb's accounts are
+	// postgres roles, which a dump made through its gateway never holds.
+	RemakeAccounts bool `yaml:"remake_accounts"`
 
 	// Requires and Check refuse a migration the definition a service is moved
 	// onto cannot hold, before anything of the service is touched. Requires
