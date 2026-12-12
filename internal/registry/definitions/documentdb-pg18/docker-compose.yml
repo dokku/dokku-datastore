@@ -1,0 +1,319 @@
+---
+# documentdb, the mongodb compatible document database built on postgres, on
+# the image documentdb publishes. Its tags lead with the postgres major the
+# image is built on, as pg18-1.2.0, and no postgres major reads another's
+# cluster, so there is one definition for each
+services:
+  documentdb:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    environment:
+      # the image makes the admin account from these when it makes the data
+      # directory, and refuses to start without a password even on one it has
+      # made already, where the account keeps the password it has
+      USERNAME: admin
+      PASSWORD: "{{ .Secret.root_password }}"
+
+      # a directory inside the data volume rather than the volume itself, and
+      # named here so that it follows a moved volume. The export and import
+      # run beside the service in the mongo image, which is handed the
+      # service's volumes and declares volumes of its own under /data, so
+      # docker makes their mountpoints in the volume, beside the cluster
+      # rather than inside it
+      DATA_PATH: "{{ .Target.data }}/cluster"
+
+      # the image reports its use to documentdb unless told otherwise
+      DOCUMENTDB_USAGE_TELEMETRY: "false"
+
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /data
+
+    # the gateway, which speaks the mongodb protocol. Postgres listens on the
+    # container's own loopback alone, so it is not a port of the service
+    ports:
+      - name: native
+        target: 10260
+        primary: true
+
+x-dokku:
+  plugin: documentdb
+  title: DocumentDB
+  scheme: mongodb
+  alias: DOCUMENTDB
+  alt_alias: DOKKU_DOCUMENTDB
+
+  # every account is a postgres role, which belongs to the cluster rather than
+  # to a database, so a url needs no authSource whichever database it names
+  dsn: "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}/{{ .Database }}"
+
+  # the gateway only listens once the admin account exists
+  wait: native
+
+  # a database is made the first time it is written to, and every account
+  # reaches every database, so making one has nothing to do
+  databases:
+    create:
+      exec: ["true"]
+    destroy:
+      exec: ["dokku-documentdb", "drop-database"]
+      env:
+        DATABASE: "{{ .Args.database }}"
+
+  # documentdb gives an account either every database to read and write along
+  # with the cluster to manage, or every database to read, and has no role
+  # reaching only some databases. Each account, the service's own included, is
+  # given the first, which is the same reach the admin account has.
+  users:
+    default: "{{ .ServiceName }}"
+    secret: password
+    reserved: [admin]
+
+    # the gateway refuses to log in any account whose name starts with one of
+    # these, which it keeps for the roles postgres and documentdb make
+    reserved_prefixes: [citus, documentdb, internal_role, pg]
+
+    create:
+      exec: ["dokku-documentdb", "create-user"]
+      env:
+        USER_NAME: "{{ .Args.user }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+    destroy:
+      exec: ["dokku-documentdb", "drop-user"]
+      env:
+        USER_NAME: "{{ .Args.user }}"
+    change:
+      exec: ["dokku-documentdb", "change-password"]
+      env:
+        USER_NAME: "{{ .Args.user }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 16
+      env: SERVICE_PASSWORD
+
+      # kept by documentdb, so it is told the new one while it runs
+      change:
+        exec: ["dokku-documentdb", "change-password"]
+        env:
+          USER_NAME: "{{ .ServiceName }}"
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+    root_password:
+      file: ROOTPASSWORD
+      length: 16
+      env: SERVICE_ROOT_PASSWORD
+
+      # the image only reads PASSWORD when it makes the data directory, so the
+      # admin account is told the new one as well, while it runs
+      change:
+        exec: ["dokku-documentdb", "change-password"]
+        env:
+          USER_NAME: admin
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    # the service's own account, made once the gateway answers and before
+    # anything is told the service exists
+    post_create:
+      exec: ["dokku-documentdb", "create-user"]
+      env:
+        USER_NAME: "{{ .ServiceName }}"
+        NEW_PASSWORD: "{{ .Secret.password }}"
+
+  custom_commands:
+    # the data an upgrade kept aside belongs to the user the image runs
+    # postgres as, so it is removed from a container running as root rather
+    # than from the host. Only the directories an upgrade names are matched,
+    # and each is printed as it goes
+    upgrade-cleanup:
+      description: remove the data an upgrade across a major version kept aside
+      documentation: |
+        remove the data an upgrade across a major version kept aside
+        > NOTE: the service must be running
+        dokku {{.Command "upgrade-cleanup"}} lollipop
+      mode: sidecar
+      user: "0"
+      entrypoint: ""
+      volumes:
+        - type: bind
+          source: "{{ .HostRoot }}"
+          target: /service
+      exec:
+        - sh
+        - -c
+        - find /service -mindepth 1 -maxdepth 1 -type d -name 'data.*' -print -exec rm -rf {} +
+
+  commands:
+    # logged in by the script mongosh runs before it hands over its shell,
+    # rather than with -p, so that the password never shows in the process
+    # list. Every account is the server's, so each logs in against admin
+    connect:
+      exec:
+        - mongosh
+        - --shell
+        - --eval
+        - void db.getSiblingDB("admin").auth(process.env.MONGO_USER, process.env.MONGO_PASSWORD)
+        - "mongodb://127.0.0.1:10260/{{ .Database }}"
+      env:
+        MONGO_USER: "{{ .Username }}"
+        MONGO_PASSWORD: "{{ .Password }}"
+        LANG: C.UTF-8
+        LC_ALL: C.UTF-8
+
+    # the documentdb image ships mongosh but neither mongodump nor
+    # mongorestore, so each runs beside the service in the mongo image, at the
+    # tag the mongo definition pins, which a test holds it to, so that a host
+    # running both pulls one image rather than two
+    export:
+      mode: sidecar
+      image: mongo:9.0.8
+      extra_args: true
+      exec:
+        - dokku-documentdb
+        - export
+        - -d
+        - "{{ .Database }}"
+        - --quiet
+        - --gzip
+        - --archive
+      env:
+        DUMP_USER: "{{ .Username }}"
+        DUMP_PASSWORD: "{{ .Password }}"
+
+      # every database, which any account can read
+      all_databases:
+        mode: sidecar
+        image: mongo:9.0.8
+        extra_args: true
+        exec:
+          - dokku-documentdb
+          - export
+          - --quiet
+          - --gzip
+          - --archive
+        env:
+          DUMP_USER: "{{ .Username }}"
+          DUMP_PASSWORD: "{{ .Password }}"
+
+    import:
+      mode: sidecar
+      image: mongo:9.0.8
+      extra_args: true
+      stdin: true
+      exec:
+        - dokku-documentdb
+        - import
+        - --gzip
+        - --archive
+        # without this a restore inserts alongside what is already there and
+        # skips anything that collides. An import replaces.
+        - --drop
+        # the dump records the database it came from, so a restore has to be
+        # told to put it back under this one. These are mongo's own
+        # placeholders rather than anything this tool expands.
+        - --nsFrom
+        - $db$.$coll$
+        - --nsTo
+        - "{{ .Database }}.$coll$"
+      env:
+        DUMP_USER: "{{ .Username }}"
+        DUMP_PASSWORD: "{{ .Password }}"
+
+      # each database goes back under the name it was dumped from. A dump of
+      # mongo's every database holds its accounts, sharding and replication in
+      # these, which documentdb keeps elsewhere and would only take as data
+      all_databases:
+        mode: sidecar
+        image: mongo:9.0.8
+        extra_args: true
+        stdin: true
+        exec:
+          - dokku-documentdb
+          - import
+          - --gzip
+          - --archive
+          - --drop
+          - --nsExclude
+          - admin.*
+          - --nsExclude
+          - config.*
+          - --nsExclude
+          - local.*
+        env:
+          DUMP_USER: "{{ .Username }}"
+          DUMP_PASSWORD: "{{ .Password }}"
+
+    # the database is dropped, collections and indexes with it, and comes back
+    # on the next write. The accounts belong to the cluster rather than to the
+    # database, so every one survives it.
+    reset:
+      exec: ["dokku-documentdb", "drop-database"]
+      env:
+        DATABASE: "{{ .Database }}"
+
+  # no postgres major reads another's cluster, so a service moved onto this
+  # definition from another has its data carried across
+  upgrade:
+    migrate: true
+
+    # the accounts are postgres roles, which a dump made through the gateway
+    # never holds, and the image only makes the admin account on the empty
+    # data directory the service is moved onto, so the service's own account
+    # and every user made in it are made again before the data is imported
+    remake_accounts: true
+
+    # every database, as the admin account, which is the one account the image
+    # has made before the others are made again
+    export:
+      mode: sidecar
+      image: mongo:9.0.8
+      exec:
+        - dokku-documentdb
+        - export
+        - --quiet
+        - --gzip
+        - --archive
+      env:
+        DUMP_USER: admin
+        DUMP_PASSWORD: "{{ .Secret.root_password }}"
+    import:
+      mode: sidecar
+      image: mongo:9.0.8
+      stdin: true
+      exec:
+        - dokku-documentdb
+        - import
+        - --gzip
+        - --archive
+        - --drop
+        - --nsExclude
+        - admin.*
+        - --nsExclude
+        - config.*
+        - --nsExclude
+        - local.*
+      env:
+        DUMP_USER: admin
+        DUMP_PASSWORD: "{{ .Secret.root_password }}"
+
+  # mongo's own databases, which documentdb keeps nothing in but which a
+  # client still treats as mongo's. A service named after one would hand its
+  # app one of them
+  reserved_names: [admin, config, local]
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Accounts
+      body: |
+        {{.Title}} gives an account either every database to read and write, or every database to read, and has no role that reaches only some databases.
+        every account a service holds, its own included, can read and write every database the service holds and manage the server, the same as the `admin` account.
+
+    - title: Encrypted connections
+      body: |
+        the server accepts plain and tls connections on the same port, and the url a linked app is given does not ask for tls.
+        an app that wants tls adds `tls=true` to the url, along with `tlsAllowInvalidCertificates=true`, since the server presents a self-signed certificate it makes itself.

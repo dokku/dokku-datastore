@@ -93,6 +93,16 @@ logs_in() {
     docker container exec "$container" mongosh --quiet -u admin -p "$password" \
       --authenticationDatabase admin admin --eval 1 >/dev/null
     ;;
+  # every account is a postgres role the gateway logs in, whichever database
+  # the url names
+  documentdb:password)
+    docker container exec "$container" mongosh --quiet -u "$SERVICE" -p "$password" \
+      "mongodb://127.0.0.1:10260/$database" --eval 1 >/dev/null
+    ;;
+  documentdb:root_password)
+    docker container exec "$container" mongosh --quiet -u admin -p "$password" \
+      mongodb://127.0.0.1:10260/admin --eval 1 >/dev/null
+    ;;
   redis:password)
     [[ "$(docker container exec --env "REDISCLI_AUTH=$password" "$container" redis-cli --no-auth-warning ping)" == PONG ]]
     ;;
@@ -167,8 +177,14 @@ logs_in() {
       echo "SELECT 1;" | "$client" --user="$1" -p "$2" -q
     ' _ "$user" "$password" >/dev/null
     ;;
+  # nats ships no client, so its protocol is spoken by hand: the server answers
+  # a ping only once the connect before it has logged in
   nats:password)
-    container_inspect "$container" '{{ json .Args }}' | grep -qF "\"$password\""
+    local escaped="${password//\\/\\\\}"
+    escaped="${escaped//\"/\\\"}"
+    printf 'CONNECT {"user":"%s","pass":"%s","verbose":false}\r\nPING\r\n' "$SERVICE" "$escaped" |
+      docker container run --rm -i --network "container:$container" busybox:1.37.0 timeout 5 nc 127.0.0.1 4222 |
+      grep -q PONG
     ;;
   graphite:password)
     container_inspect "$container" '{{ json .Config.Env }}' | grep -qF "\"GRAPHITE_PASSWORD=$password\""

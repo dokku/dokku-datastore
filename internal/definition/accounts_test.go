@@ -67,6 +67,45 @@ func TestParseReadsDatabasesAndUsers(t *testing.T) {
 
 // a datastore with a fixed set of databases has a link name one, but none to
 // make or destroy
+// A reserved prefix is matched at the start of a name, in any case, and only
+// there.
+func TestUsersReservedPrefix(t *testing.T) {
+	parsed, err := parseCompose(t, strings.Replace(accountsCompose, "reserved: [root]", "reserved: [root]\n    reserved_prefixes: [pg, internal_role]", 1))
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	tests := []struct {
+		name     string
+		prefix   string
+		reserved bool
+	}{
+		{name: "pgcache", prefix: "pg", reserved: true},
+		{name: "PGcache", prefix: "pg", reserved: true},
+		{name: "pg", prefix: "pg", reserved: true},
+		{name: "internal_role_x", prefix: "internal_role", reserved: true},
+		{name: "p"},
+		{name: "apg"},
+		{name: "internal"},
+		{name: "lollipop"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			prefix, reserved := parsed.Dokku.Users.ReservedPrefix(test.name)
+			if reserved != test.reserved || prefix != test.prefix {
+				t.Errorf("expected (%q, %t), got (%q, %t)", test.prefix, test.reserved, prefix, reserved)
+			}
+		})
+	}
+
+	// a datastore with no users reserves nothing
+	var none *Users
+	if _, reserved := none.ReservedPrefix("pgcache"); reserved {
+		t.Error("expected a datastore with no users to reserve nothing")
+	}
+}
+
 func TestParseReadsFixedDatabases(t *testing.T) {
 	parsed, err := parseCompose(t, fixedCompose)
 	if err != nil {
@@ -172,6 +211,11 @@ func TestParseRejectsBrokenAccounts(t *testing.T) {
 			name:     "an empty reserved user",
 			compose:  strings.Replace(accountsCompose, "reserved: [root]", `reserved: [""]`, 1),
 			expected: "x-dokku.users.reserved has an empty entry",
+		},
+		{
+			name:     "an empty reserved prefix",
+			compose:  strings.Replace(accountsCompose, "reserved: [root]", "reserved: [root]\n    reserved_prefixes: [pg, \"\"]", 1),
+			expected: "x-dokku.users.reserved_prefixes has an empty entry",
 		},
 		{
 			name:     "an account command run on the host",

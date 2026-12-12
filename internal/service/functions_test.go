@@ -138,6 +138,59 @@ func TestCheckReservedServiceName(t *testing.T) {
 	}
 }
 
+// A datastore that names a service's account after it, and keeps some starts of
+// names for accounts of its own, refuses a service whose account would have
+// one, since that account could never be used.
+func TestCheckReservedServiceNameRefusesAReservedAccount(t *testing.T) {
+	prefixed := definition.Definition{Dokku: definition.Dokku{
+		Title: "DocumentDB",
+		Users: &definition.Users{
+			Default:          "{{ .ServiceName }}",
+			ReservedPrefixes: []string{"pg", "citus"},
+		},
+	}}
+
+	tests := []struct {
+		serviceName string
+		reserved    bool
+	}{
+		{serviceName: "pgcache", reserved: true},
+		{serviceName: "PGcache", reserved: true},
+		{serviceName: "citus-app", reserved: true},
+		{serviceName: "app-pg"},
+		{serviceName: "lollipop"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.serviceName, func(t *testing.T) {
+			err := CheckReservedServiceName(prefixed, test.serviceName)
+			if !test.reserved {
+				if err != nil {
+					t.Fatalf("expected no error, got %q", err)
+				}
+				return
+			}
+
+			if !errors.Is(err, ErrReservedServiceName) {
+				t.Fatalf("expected %q, got %v", ErrReservedServiceName, err)
+			}
+		})
+	}
+
+	// the account is named by the definition, so a service whose account is
+	// not named after it is not refused for its name
+	fixed := prefixed
+	fixed.Dokku.Users = &definition.Users{Default: "app", ReservedPrefixes: []string{"pg"}}
+	if err := CheckReservedServiceName(fixed, "pgcache"); err != nil {
+		t.Errorf("expected no error for an account not named after the service, got %q", err)
+	}
+
+	expected := "service name pgcache would create the account pgcache, whose name DocumentDB reserves for accounts of its own. Account names may not start with: citus, pg"
+	if err := CheckReservedServiceName(prefixed, "pgcache"); err == nil || err.Error() != expected {
+		t.Errorf("expected %q, got %v", expected, err)
+	}
+}
+
 // The message is what someone with a refused name reads to pick another, so it
 // names the name, the datastore, and every name it reserves in a stable order.
 func TestReservedServiceNameMessage(t *testing.T) {

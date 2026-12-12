@@ -97,6 +97,10 @@ type DocumentationData struct {
 	// database a service is named after would be one the datastore keeps
 	ReservedNames []string
 
+	// ReservedPrefixes are the starts of names an account cannot be given,
+	// which a service named after its account is refused as well
+	ReservedPrefixes []string
+
 	// Sections are the readme sections the datastore's definitions add, which
 	// belong to no command
 	Sections []definition.DocumentationSection
@@ -244,32 +248,33 @@ func NewDocumentationData(input DocumentationDataInput) DocumentationData {
 	}
 
 	return DocumentationData{
-		AltAlias:       properties.AltAlias,
-		CommandPrefix:  properties.CommandPrefix,
-		DefaultAlias:   properties.DefaultAlias,
-		Image:          image,
-		ImageVersion:   imageVersion,
-		PluginVariable: properties.PluginVariable,
-		Port:           port,
-		PortList:       strings.Join(ports, " "),
-		Scheme:         properties.Scheme,
-		Title:          input.Datastore.Title(),
-		ExportArgs:     input.Datastore.AcceptsExtraArgs("export"),
-		ImportArgs:     input.Datastore.AcceptsExtraArgs("import"),
-		AllDatabases:   input.Datastore.ExportsAllDatabases(),
-		Backups:        service.Implements(input.Datastore, "backup"),
-		JDBC:           input.Datastore.SupportsJDBC(),
-		JDBCURL:        jdbcURL,
-		JDBCUsername:   jdbcUsername,
-		ReservedNames:  input.Datastore.Definition.Dokku.ReservedNames,
-		Sections:       input.Datastore.Documentation(),
-		Flavors:        documentedFlavors(input.Datastore),
-		Definitions:    documentedDefinitions(input.Datastore),
-		Volumes:        volumes,
-		VolumeKey:      documentedVolumeKey(input.Datastore),
-		VolumeKeys:     documentedVolumeKeys(volumes),
-		Migrates:       documentedMigrates(input.Datastore),
-		InPlace:        documentedInPlace(input.Datastore),
+		AltAlias:         properties.AltAlias,
+		CommandPrefix:    properties.CommandPrefix,
+		DefaultAlias:     properties.DefaultAlias,
+		Image:            image,
+		ImageVersion:     imageVersion,
+		PluginVariable:   properties.PluginVariable,
+		Port:             port,
+		PortList:         strings.Join(ports, " "),
+		Scheme:           properties.Scheme,
+		Title:            input.Datastore.Title(),
+		ExportArgs:       input.Datastore.AcceptsExtraArgs("export"),
+		ImportArgs:       input.Datastore.AcceptsExtraArgs("import"),
+		AllDatabases:     input.Datastore.ExportsAllDatabases(),
+		Backups:          service.Implements(input.Datastore, "backup"),
+		JDBC:             input.Datastore.SupportsJDBC(),
+		JDBCURL:          jdbcURL,
+		JDBCUsername:     jdbcUsername,
+		ReservedNames:    input.Datastore.Definition.Dokku.ReservedNames,
+		ReservedPrefixes: reservedPrefixes(input.Datastore),
+		Sections:         input.Datastore.Documentation(),
+		Flavors:          documentedFlavors(input.Datastore),
+		Definitions:      documentedDefinitions(input.Datastore),
+		Volumes:          volumes,
+		VolumeKey:        documentedVolumeKey(input.Datastore),
+		VolumeKeys:       documentedVolumeKeys(volumes),
+		Migrates:         documentedMigrates(input.Datastore),
+		InPlace:          documentedInPlace(input.Datastore),
 
 		Password:         documentedSecret(input.Datastore, "password").Changeable(),
 		RootPassword:     documentedSecret(input.Datastore, "root_password").Changeable(),
@@ -653,4 +658,14 @@ func documentedEnabledPlugins(datastore *service.Datastore) []string {
 	}
 
 	return datastore.Definition.Dokku.Plugins.Enabled
+}
+
+// reservedPrefixes are the starts of names a datastore keeps for accounts of
+// its own, for one that makes accounts
+func reservedPrefixes(s *service.Datastore) []string {
+	if s.Definition.Dokku.Users == nil {
+		return nil
+	}
+
+	return s.Definition.Dokku.Users.ReservedPrefixes
 }

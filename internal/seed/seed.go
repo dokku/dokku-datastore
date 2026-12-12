@@ -35,7 +35,8 @@ type Input struct {
 // and re-projected on every start, but a datastore's config file is something an
 // operator edits and expects to keep, so seeding stops at the first write. A
 // seeded file holding a credential is never written again here, so a secret's
-// change command writes the new value into the file itself.
+// change command writes the new value into the file itself. A config that is
+// rewritten is the exception, written over each time it is given here.
 func Configs(input Input) error {
 	for _, config := range input.Configs {
 		if err := ensureDirectory(filepath.Dir(config.Path), input); err != nil {
@@ -43,7 +44,9 @@ func Configs(input Input) error {
 		}
 
 		if _, err := os.Stat(config.Path); err == nil {
-			continue
+			if !config.Rewrite {
+				continue
+			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("unable to check %s: %w", config.Path, err)
 		}

@@ -78,7 +78,7 @@ func TestResolveRedisConnect(t *testing.T) {
 		t.Fatalf("unable to resolve connect: %s", err)
 	}
 
-	expected := "container exec --env=LANG=C.UTF-8 --env=LC_ALL=C.UTF-8 --env=REDISCLI_AUTH=hunter2 -i dokku.redis.lollipop redis-cli --no-auth-warning"
+	expected := "container exec --env=LANG --env=LC_ALL --env=REDISCLI_AUTH -i dokku.redis.lollipop redis-cli --no-auth-warning"
 	if actual := strings.Join(backend.ExecArgs(resolved), " "); actual != expected {
 		t.Errorf("expected:\n%s\ngot:\n%s", expected, actual)
 	}
@@ -208,7 +208,7 @@ func TestResolveRedisExportRunsInASidecar(t *testing.T) {
 		t.Fatalf("unable to resolve export: %s", err)
 	}
 
-	expected := "container run --rm --env=DUMP_FILE=/data/dump.rdb --env=REDISCLI_AUTH=hunter2 --network=container:dokku.redis.lollipop --volume=/var/lib/dokku/services/redis/lollipop/data:/data -i redis:8.8.0 dokku-redis-export"
+	expected := "container run --rm --env=DUMP_FILE --env=REDISCLI_AUTH --network=container:dokku.redis.lollipop --volume=/var/lib/dokku/services/redis/lollipop/data:/data -i redis:8.8.0 dokku-redis-export"
 	actual := strings.Join(backend.RunArgs(backend.RunInput{
 		Image:   input.Image,
 		Argv:    resolved.Argv,
@@ -265,7 +265,7 @@ func TestResolveRedisImportRunsOffline(t *testing.T) {
 		t.Fatalf("unable to resolve import: %s", err)
 	}
 
-	expected := "container run --rm --env=DUMP_FILE=/data/dump.rdb --volume=/var/lib/dokku/services/redis/lollipop/data:/data -i dokku/datastore-redis:8.8.0 dokku-redis-import"
+	expected := "container run --rm --env=DUMP_FILE --volume=/var/lib/dokku/services/redis/lollipop/data:/data -i dokku/datastore-redis:8.8.0 dokku-redis-import"
 	actual := strings.Join(backend.RunArgs(backend.RunInput{
 		Image:   input.Image,
 		Argv:    resolved.Argv,
@@ -351,12 +351,12 @@ func TestResolveClickhouseDumpVerbsRunInASidecar(t *testing.T) {
 	}{
 		{
 			name:     "export",
-			expected: "container run --rm --env=BACKUP_CONFIG=/etc/clickhouse-server/config.d/dokku-backups.xml --env=CONFIG_FILE=/etc/clickhouse-server/config.xml --env=DOKKU_CLICKHOUSE_DATABASE=lollipop --env=DOKKU_CLICKHOUSE_PASSWORD=hunter2 --env=DOKKU_CLICKHOUSE_USER=lollipop --network=container:dokku.clickhouse.lollipop --volume=/var/lib/dokku/services/clickhouse/lollipop/config:/etc/clickhouse-server --volume=/var/lib/dokku/services/clickhouse/lollipop/data:/var/lib/clickhouse -i clickhouse/clickhouse-server:26.9.1.1629 dokku-clickhouse-export",
+			expected: "container run --rm --env=BACKUP_CONFIG --env=CONFIG_FILE --env=DOKKU_CLICKHOUSE_DATABASE --env=DOKKU_CLICKHOUSE_PASSWORD --env=DOKKU_CLICKHOUSE_USER --network=container:dokku.clickhouse.lollipop --volume=/var/lib/dokku/services/clickhouse/lollipop/config:/etc/clickhouse-server --volume=/var/lib/dokku/services/clickhouse/lollipop/data:/var/lib/clickhouse -i clickhouse/clickhouse-server:26.9.1.1629 dokku-clickhouse-export",
 		},
 		{
 			name:     "import",
 			stdin:    true,
-			expected: "container run --rm --env=BACKUP_CONFIG=/etc/clickhouse-server/config.d/dokku-backups.xml --env=CONFIG_FILE=/etc/clickhouse-server/config.xml --env=DOKKU_CLICKHOUSE_DATABASE=lollipop --env=DOKKU_CLICKHOUSE_PASSWORD=hunter2 --env=DOKKU_CLICKHOUSE_USER=lollipop --network=container:dokku.clickhouse.lollipop --volume=/var/lib/dokku/services/clickhouse/lollipop/config:/etc/clickhouse-server --volume=/var/lib/dokku/services/clickhouse/lollipop/data:/var/lib/clickhouse -i clickhouse/clickhouse-server:26.9.1.1629 dokku-clickhouse-import",
+			expected: "container run --rm --env=BACKUP_CONFIG --env=CONFIG_FILE --env=DOKKU_CLICKHOUSE_DATABASE --env=DOKKU_CLICKHOUSE_PASSWORD --env=DOKKU_CLICKHOUSE_USER --network=container:dokku.clickhouse.lollipop --volume=/var/lib/dokku/services/clickhouse/lollipop/config:/etc/clickhouse-server --volume=/var/lib/dokku/services/clickhouse/lollipop/data:/var/lib/clickhouse -i clickhouse/clickhouse-server:26.9.1.1629 dokku-clickhouse-import",
 		},
 	}
 
@@ -757,8 +757,10 @@ func TestResolveEveryDatabaseDumps(t *testing.T) {
 		{definition: "mysql", verb: "import", extraArgs: []string{"--force"}, first: "mysql", last: "--user=root", env: map[string]string{"MYSQL_PWD": "hunter3"}},
 		{definition: "mariadb", verb: "export", extraArgs: []string{"--hex-blob"}, first: "bash", last: "--quick", env: map[string]string{"MYSQL_PWD": "hunter3"}},
 		{definition: "mariadb", verb: "import", extraArgs: []string{"--force"}, first: "dokku-mariadb-client", last: "--user=root", env: map[string]string{"MYSQL_PWD": "hunter3"}},
-		{definition: "mongo", verb: "export", extraArgs: []string{"--numParallelCollections=1"}, first: "mongodump", last: "--archive"},
-		{definition: "mongo", verb: "import", extraArgs: []string{"--numParallelCollections=1"}, first: "mongorestore", last: "local.*"},
+		{definition: "mongo", verb: "export", extraArgs: []string{"--numParallelCollections=1"}, first: "bash", last: "--archive", env: map[string]string{"DUMP_USER": "admin", "DUMP_PASSWORD": "hunter3", "AUTH_DATABASE": "admin"}},
+		{definition: "mongo", verb: "import", extraArgs: []string{"--numParallelCollections=1"}, first: "bash", last: "local.*", env: map[string]string{"DUMP_USER": "admin", "DUMP_PASSWORD": "hunter3", "AUTH_DATABASE": "admin"}},
+		{definition: "documentdb-pg18", verb: "export", extraArgs: []string{"--numParallelCollections=1"}, first: "dokku-documentdb", last: "--archive"},
+		{definition: "documentdb-pg18", verb: "import", extraArgs: []string{"--numParallelCollections=1"}, first: "dokku-documentdb", last: "local.*"},
 		{definition: "couchdb", verb: "export", first: "dokku-couchdb-export", last: "dokku-couchdb-export", env: map[string]string{"COUCHDB_ALL_DATABASES": "true", "COUCHDB_DATABASE": "lollipop"}},
 		{definition: "couchdb", verb: "import", first: "dokku-couchdb-import", last: "dokku-couchdb-import", env: map[string]string{"COUCHDB_ALL_DATABASES": "true", "COUCHDB_DATABASE": "lollipop"}},
 		{definition: "clickhouse", verb: "export", first: "dokku-clickhouse-export", last: "dokku-clickhouse-export", env: map[string]string{"DOKKU_CLICKHOUSE_ALL_DATABASES": "true", "DOKKU_CLICKHOUSE_DATABASE": "lollipop"}},
@@ -813,7 +815,8 @@ func TestResolveEveryDatabaseDumps(t *testing.T) {
 
 // Mongo dumps every database as the admin account, the only one that can read
 // them all, and leaves the databases holding the server's accounts out of the
-// load, so a restore never sets the service's password back to an old one.
+// load, so a restore never sets the service's password back to an old one. The
+// password reaches the tool through its environment, never its argv.
 func TestResolveMongoEveryDatabaseKeepsTheAccounts(t *testing.T) {
 	scope := redisScope()
 	scope.Plugin = "mongo"
@@ -833,8 +836,12 @@ func TestResolveMongoEveryDatabaseKeepsTheAccounts(t *testing.T) {
 		}
 
 		argv := strings.Join(resolved.Argv, " ")
-		if !strings.Contains(argv, "-u admin -p hunter3 --authenticationDatabase admin") {
-			t.Errorf("expected %s every database as the admin account, got %q", verb, argv)
+		if resolved.Env["DUMP_USER"] != "admin" || resolved.Env["AUTH_DATABASE"] != "admin" || resolved.Env["DUMP_PASSWORD"] != "hunter3" {
+			t.Errorf("expected %s every database as the admin account, got %v", verb, resolved.Env)
+		}
+
+		if strings.Contains(argv, "hunter3") {
+			t.Errorf("expected the admin password kept out of the argv of %s, got %q", verb, argv)
 		}
 
 		if slices.Contains(resolved.Argv, "-d") || slices.Contains(resolved.Argv, "--nsFrom") {

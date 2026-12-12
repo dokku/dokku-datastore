@@ -35,13 +35,14 @@ func TestAccountFlagsAreDocumentedWhereTheyAreTaken(t *testing.T) {
 		user          bool
 		dumpsDatabase bool
 	}{
-		"postgres":  {database: true, user: true, dumpsDatabase: true},
-		"mongo":     {database: true, user: true, dumpsDatabase: true},
-		"redis":     {database: true, user: true},
-		"solr":      {database: true, dumpsDatabase: true},
-		"memcached": {},
-		"valkey":    {database: true, user: true},
-		"cassandra": {database: true, user: true, dumpsDatabase: true},
+		"postgres":   {database: true, user: true, dumpsDatabase: true},
+		"mongo":      {database: true, user: true, dumpsDatabase: true},
+		"documentdb": {database: true, user: true, dumpsDatabase: true},
+		"redis":      {database: true, user: true},
+		"solr":       {database: true, dumpsDatabase: true},
+		"memcached":  {},
+		"valkey":     {database: true, user: true},
+		"cassandra":  {database: true, user: true, dumpsDatabase: true},
 
 		"artemis":    {user: true},
 		"kafka":      {user: true},

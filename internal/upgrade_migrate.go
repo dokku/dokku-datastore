@@ -265,6 +265,16 @@ func migrateOnto(ctx context.Context, input migrateServiceInput, plan migration,
 		return nil
 	}
 
+	// the export holds none of the accounts an app logs in with, and the
+	// service starts on an empty data directory, so they are made again
+	// before anything is imported as them
+	if input.Target.Definition.Dokku.Upgrade.RemakeAccounts {
+		upgrade.Logger.Info(fmt.Sprintf("Making the accounts of %s again", upgrade.ServiceName))
+		if err := input.Target.RemakeAccounts(ctx, upgrade.ServiceName); err != nil {
+			return err
+		}
+	}
+
 	upgrade.Logger.Info(fmt.Sprintf("Importing the data of %s exported from %s", upgrade.ServiceName, from))
 	reader, err := os.Open(dump)
 	if err != nil {

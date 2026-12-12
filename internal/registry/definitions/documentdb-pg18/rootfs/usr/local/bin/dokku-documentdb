@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Manages the accounts and databases of a documentdb service, and dumps and
+# loads its data.
+#
+# The accounts are postgres roles, which the gateway will not let even the admin
+# account make, so they are made, changed and dropped by documentdb's own sql
+# api, through psql in the service's container as the user that owns the
+# cluster. That user logs in over the local socket without a password, so no
+# command here needs the admin password, and a password only ever reaches psql
+# inside the statement it reads on stdin, never as an argument, where anyone on
+# the host could read it in the process list.
+#
+# The dumps are made by mongodump and mongorestore, which the documentdb image
+# does not ship, in the mongo image beside the service. They are handed the
+# password in a config file rather than as an argument, for the same reason.
+#
+# Called as create-user, change-password, drop-user, drop-database, export or
+# import. An export is written to stdout and an import read from stdin, so
+# everything diagnostic goes to stderr.
+set -eo pipefail
+
+PG_PORT="${POSTGRESQL_PORT:-9712}"
+GATEWAY_PORT="${DOCUMENTDB_PORT:-10260}"
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+require() {
+  local name
+  for name in "$@"; do
+    [[ -n "${!name}" ]] || fail "$name is not set"
+  done
+}
+
+# runs sql read on stdin against the cluster, as the user that owns it. The
+# statement carries a password, so the server is told not to log it, and psql
+# not to echo the line it failed on.
+sql() {
+  {
+    echo "SET log_statement = 'none';"
+    echo "SET log_min_duration_statement = -1;"
+    echo "SET log_min_error_statement = 'panic';"
+    cat
+  } | psql -p "$PG_PORT" -d postgres -X -q -tA -v ON_ERROR_STOP=1 -v VERBOSITY=terse >/dev/null
+}
+
+# a sql string literal, quotes doubled
+literal() {
+  printf "'%s'" "${1//\'/\'\'}"
+}
+
+role_exists() {
+  [[ "$(psql -p "$PG_PORT" -d postgres -X -tA -v ON_ERROR_STOP=1 -v "name=$1" <<<"SELECT 1 FROM pg_roles WHERE rolname = :'name';")" == "1" ]]
+}
+
+# documentdb only gives an account readWriteAnyDatabase alongside clusterAdmin,
+# or readAnyDatabase, and has no role reaching only some databases, so every
+# account can read and write every database the service holds
+create_user() {
+  require USER_NAME NEW_PASSWORD
+
+  # made again on a service that already has it, it is given the password
+  if role_exists "$USER_NAME"; then
+    change_password
+    return
+  fi
+
+  local document
+  document="$(jq -cn --arg user "$USER_NAME" --arg pwd "$NEW_PASSWORD" \
+    '{createUser: $user, pwd: $pwd, roles: [{role: "readWriteAnyDatabase", db: "admin"}, {role: "clusterAdmin", db: "admin"}]}')"
+  sql <<<"SELECT documentdb_api.create_user($(literal "$document")::documentdb_core.bson);"
+}
+
+change_password() {
+  require USER_NAME NEW_PASSWORD
+
+  local document
+  document="$(jq -cn --arg user "$USER_NAME" --arg pwd "$NEW_PASSWORD" '{updateUser: $user, pwd: $pwd}')"
+  sql <<<"SELECT documentdb_api.update_user($(literal "$document")::documentdb_core.bson);"
+}
+
+drop_user() {
+  require USER_NAME
+
+  # dropped already, by a run that stopped before the service was told
+  role_exists "$USER_NAME" || return 0
+
+  local document
+  document="$(jq -cn --arg user "$USER_NAME" '{dropUser: $user}')"
+  sql <<<"SELECT documentdb_api.drop_user($(literal "$document")::documentdb_core.bson);"
+}
+
+# a database is dropped with its collections and indexes, and comes back on the
+# next write. The accounts belong to the cluster rather than to a database, so
+# every one survives it.
+drop_database() {
+  require DATABASE
+  sql <<<"SELECT documentdb_api.drop_database($(literal "$DATABASE"));"
+}
+
+# the tools take a password on their command line or in a config file, so they
+# are given it as a config file on a descriptor, which keeps it out of the
+# process list and off the disk both
+mongo_tool() {
+  require DUMP_USER DUMP_PASSWORD
+
+  local tool="$1"
+  shift
+  "$tool" --config /dev/fd/3 --host 127.0.0.1 --port "$GATEWAY_PORT" \
+    --username "$DUMP_USER" --authenticationDatabase admin "$@" \
+    3<<<"password: $(literal "$DUMP_PASSWORD")"
+}
+
+main() {
+  local action="${1:-}"
+  shift || true
+
+  case "$action" in
+  create-user) create_user ;;
+  change-password) change_password ;;
+  drop-user) drop_user ;;
+  drop-database) drop_database ;;
+  export) mongo_tool mongodump "$@" ;;
+  import) mongo_tool mongorestore "$@" ;;
+  *)
+    echo "usage: dokku-documentdb create-user|change-password|drop-user|drop-database|export|import" >&2
+    exit 2
+    ;;
+  esac
+}
+
+main "$@"

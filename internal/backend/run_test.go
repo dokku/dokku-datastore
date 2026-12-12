@@ -37,7 +37,7 @@ func TestRunArgs(t *testing.T) {
 				Argv:  []string{"dokku-redis-export"},
 				Env:   map[string]string{"REDISCLI_AUTH": "hunter2", "LANG": "C.UTF-8"},
 			},
-			expected: "container run --rm --env=LANG=C.UTF-8 --env=REDISCLI_AUTH=hunter2 -i redis:8.8.0 dokku-redis-export",
+			expected: "container run --rm --env=LANG --env=REDISCLI_AUTH -i redis:8.8.0 dokku-redis-export",
 		},
 		{
 			name: "a sidecar on the service's network",

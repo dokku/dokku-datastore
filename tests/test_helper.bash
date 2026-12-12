@@ -195,13 +195,15 @@ create_service() {
 }
 
 # the definition a create naming no image, version or definition lands on: the
-# newest of the datastore's own, named <plugin> or <plugin>-<major>, and never a
-# flavor such as postgres-pgvector-pg18, whatever this run's definition is
+# newest of the datastore's own, named <plugin> or <plugin>-<major>, where the
+# major may be written the way the image's tags write it, as documentdb-pg18
+# is, and never a flavor such as postgres-pgvector-pg18, whatever this run's
+# definition is
 default_definition() {
   local root="$REPO_ROOT/internal/registry/definitions" path name
   for path in "$root"/*; do
     name="$(basename "$path")"
-    [[ "$name" == "$PLUGIN" || "$name" =~ ^$PLUGIN-[0-9]+$ ]] || continue
+    [[ "$name" == "$PLUGIN" || "$name" =~ ^$PLUGIN-[a-z]*[0-9]+$ ]] || continue
     [[ -f "$root/$name/docker-compose.yml" ]] || continue
     [[ "$(awk '/^  plugin:/ { print $2; exit }' "$root/$name/docker-compose.yml")" == "$PLUGIN" ]] || continue
     echo "$name"
@@ -290,7 +292,7 @@ extra_arg() {
   mysql:import | mariadb:import) echo --max-allowed-packet=64M ;;
   postgres-*:export) echo --no-comments ;;
   postgres-*:import) echo --single-transaction ;;
-  mongo:export | mongo:import) echo --numParallelCollections=1 ;;
+  mongo:export | mongo:import | documentdb-*:export | documentdb-*:import) echo --numParallelCollections=1 ;;
   esac
 }
 

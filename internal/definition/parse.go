@@ -507,6 +507,10 @@ func validate(input ParseInput, serviceKey string, service composeService, defin
 		return fail("x-dokku.upgrade.export needs x-dokku.upgrade.migrate, since only a migration runs it")
 	}
 
+	if upgrade.RemakeAccounts && !upgrade.Migrate {
+		return fail("x-dokku.upgrade.remake_accounts needs x-dokku.upgrade.migrate, since only a migration remakes them")
+	}
+
 	if upgrade.Import != nil && !upgrade.Import.Stdin {
 		return fail("x-dokku.upgrade.import reads what the export wrote, so it needs stdin: true")
 	}
@@ -702,6 +706,12 @@ func validateAccounts(definition Definition) error {
 		for _, name := range users.Reserved {
 			if strings.TrimSpace(name) == "" {
 				return fmt.Errorf("x-dokku.users.reserved has an empty entry, which would reserve nothing")
+			}
+		}
+
+		for _, prefix := range users.ReservedPrefixes {
+			if strings.TrimSpace(prefix) == "" {
+				return fmt.Errorf("x-dokku.users.reserved_prefixes has an empty entry, which would reserve every name")
 			}
 		}
 

@@ -33,12 +33,22 @@ instance_path() {
   sed -n "s/^ARTEMIS_INSTANCE='\(.*\)'$/\1/p" "$INSTANCE/etc/artemis.profile"
 }
 
+# the cli reads arguments from a file it is given as @<path>, so a password is
+# handed to it as a line of one on a descriptor rather than on its command
+# line, where every user on the host could read it. A value in the file is
+# quoted, and a quote or a backslash in it escaped
+argument() {
+  declare value="${2//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '%s "%s"\n' "$1" "$value"
+}
+
 create() {
   echo "===> Creating the broker instance in $INSTANCE"
   "$ARTEMIS_HOME/bin/artemis" create "$INSTANCE" \
-    --user "$DOKKU_ARTEMIS_USER" --password "$DOKKU_ARTEMIS_PASSWORD" \
+    --user "$DOKKU_ARTEMIS_USER" @/dev/fd/3 \
     --require-login --silent --no-hornetq-acceptor \
-    --http-host 0.0.0.0 --relax-jolokia >/dev/null
+    --http-host 0.0.0.0 --relax-jolokia >/dev/null 3<<<"$(argument --password "$DOKKU_ARTEMIS_PASSWORD")"
 }
 
 # points an instance that was made at another path at the one it is mounted at.

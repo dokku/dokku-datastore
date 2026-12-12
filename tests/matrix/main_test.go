@@ -67,7 +67,10 @@ func TestSelection(t *testing.T) {
 		}
 
 		representatives = append(representatives, newest.Name)
-		if plugin == "postgres" {
+		// a datastore whose newest definition migrates the data of a service
+		// moved onto it is run on the major below as well, which its upgrade
+		// tests move a service off
+		if newest.Dokku.Upgrade.Migrate {
 			own := []string{}
 			for _, name := range loaded.NamesFor(plugin) {
 				if strings.Count(name, "-") == 1 {

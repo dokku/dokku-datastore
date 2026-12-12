@@ -61,7 +61,7 @@ func TestDumpCommandRefusesEveryDatabaseWhereNoneIsDeclared(t *testing.T) {
 }
 
 func TestExportsAllDatabases(t *testing.T) {
-	for _, name := range []string{"clickhouse", "couchdb", "mariadb", "mongo", "mysql", "postgres"} {
+	for _, name := range []string{"clickhouse", "couchdb", "documentdb", "mariadb", "mongo", "mysql", "postgres"} {
 		datastore, ok := Datastores[name]
 		if !ok {
 			t.Fatalf("expected %s to be registered", name)

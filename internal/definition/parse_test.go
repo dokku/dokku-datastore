@@ -551,6 +551,11 @@ func TestParseRejectsABrokenUpgrade(t *testing.T) {
 			expected: "x-dokku.upgrade.export needs x-dokku.upgrade.migrate",
 		},
 		{
+			name:     "accounts remade on a definition that does not migrate",
+			compose:  validCompose + "  upgrade:\n    remake_accounts: true\n",
+			expected: "x-dokku.upgrade.remake_accounts needs x-dokku.upgrade.migrate",
+		},
+		{
 			name:     "a requires with no check",
 			compose:  migratingCompose + "    requires:\n      exec: [versions]\n",
 			expected: "x-dokku.upgrade.requires and x-dokku.upgrade.check are declared together",

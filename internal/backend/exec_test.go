@@ -35,7 +35,7 @@ func TestExecArgs(t *testing.T) {
 				Argv:      []string{"redis-cli"},
 				Env:       map[string]string{"LC_ALL": "C.UTF-8", "REDISCLI_AUTH": "hunter2", "LANG": "C.UTF-8"},
 			},
-			expected: "container exec --env=LANG=C.UTF-8 --env=LC_ALL=C.UTF-8 --env=REDISCLI_AUTH=hunter2 -i dokku.redis.l redis-cli",
+			expected: "container exec --env=LANG --env=LC_ALL --env=REDISCLI_AUTH -i dokku.redis.l redis-cli",
 		},
 		{
 			name: "a user to run as",

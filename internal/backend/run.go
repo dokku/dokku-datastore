@@ -20,7 +20,8 @@ type RunInput struct {
 	Argv []string
 
 	// Env are environment variables for the command. Passing a secret here
-	// rather than on Argv keeps it out of the host's process table.
+	// rather than on Argv keeps it out of the process table, the container's
+	// and the host's both, since docker is handed only their names.
 	Env map[string]string
 
 	// Volumes are bind mounts as source:target. An offline command is given the
@@ -65,8 +66,12 @@ func RunArgs(input RunInput) []string {
 	}
 	sort.Strings(names)
 
+	// each is named without its value, which docker reads from its own
+	// environment, where Exec and Run put it. The values include passwords,
+	// and the argv of a process is readable by every user on the host, where
+	// its environment is readable only by its owner
 	for _, name := range names {
-		args = append(args, "--env="+name+"="+input.Env[name])
+		args = append(args, "--env="+name)
 	}
 
 	if input.Network != "" {
@@ -109,6 +114,7 @@ func Run(ctx context.Context, input RunInput) error {
 	if _, err := execx.Run(ctx, common.ExecCommandInput{
 		Command:            common.DockerBin(),
 		Args:               RunArgs(input),
+		Env:                input.Env,
 		Stdin:              input.Stdin,
 		StdoutWriter:       input.Stdout,
 		StderrWriter:       input.Stderr,

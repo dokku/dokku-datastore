@@ -30,6 +30,10 @@ type Config struct {
 	// dokku system user.
 	UID string
 	GID string
+
+	// Rewrite has the file written over when it exists, rather than left as
+	// the operator may have edited it
+	Rewrite bool
 }
 
 // Configs resolves a definition's configs into files and their contents. Nothing
@@ -71,6 +75,7 @@ func Configs(input Input) ([]Config, error) {
 			Mode:    mode,
 			UID:     entry.UID,
 			GID:     entry.GID,
+			Rewrite: entry.Rewrite,
 		})
 	}
 

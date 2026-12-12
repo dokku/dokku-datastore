@@ -25,6 +25,20 @@ updates:
     schedule:
       interval: "daily"
 
+  # documentdb leads its tags with the postgres major as pg17-, which dependabot
+  # reads as a prefix rather than a version, and it only moves a tag to one
+  # with the same prefix, so neither can cross a postgres major. A major of
+  # documentdb itself is not one of postgres's and is left free to land.
+  - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/documentdb-pg17"
+    schedule:
+      interval: "daily"
+
+  - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/documentdb-pg18"
+    schedule:
+      interval: "daily"
+
   - package-ecosystem: "docker"
     directory: "/internal/registry/definitions/elasticmq"
     schedule:
