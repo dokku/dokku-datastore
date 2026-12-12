@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+# Manages the accounts and branches of a gel service, and dumps and loads its
+# data.
+#
+# Everything here reaches the server through its admin socket, inside the
+# service's container, which logs in as the admin superuser without a password.
+# So no command needs the admin password, and a password only ever reaches gel
+# inside the statement it reads on stdin, never as an argument, where anyone on
+# the host could read it in the process list.
+#
+# Called as change-password, create-user, drop-user, create-branch,
+# drop-branch, export, export-all, import, import-all or reset. An export is
+# written to stdout and an import read from stdin, so everything diagnostic
+# goes to stderr.
+#
+# BRANCH, USER_NAME and NEW_PASSWORD are read from the environment the command
+# is run with.
+# shellcheck disable=SC2153
+set -eo pipefail
+
+RUNSTATE_DIR="${GEL_SERVER_RUNSTATE_DIR:-/run/gel}"
+PORT="${GEL_SERVER_PORT:-5656}"
+
+# the server's own database, which every server has and which takes queries
+# but no ddl. Branches and roles are read from it, since it is the one database
+# a command can count on being there, and every statement that changes one is
+# run on a branch
+SYSTEM_BRANCH="__edgedbsys__"
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+require() {
+  local name
+  for name in "$@"; do
+    [[ -n "${!name}" ]] || fail "$name is not set"
+  done
+}
+
+# the gel client on the admin socket, on the branch named first
+admin() {
+  local branch="$1"
+  shift
+  gel --admin --unix-path "$RUNSTATE_DIR" --port "$PORT" --branch "$branch" "$@"
+}
+
+# runs edgeql read on stdin on a branch, printing nothing unless it fails. The
+# client reports each statement it ran on stderr, which is only passed on when
+# one fails
+query() {
+  local errors
+  errors="$(admin "$1" query --file - 2>&1 >/dev/null)" || {
+    echo "$errors" >&2
+    return 1
+  }
+}
+
+# the server answers on its port a moment before it takes statements, and the
+# image restarts it once it has bootstrapped a new data directory, so every
+# action waits for it first
+wait_for_server() {
+  local _
+  for _ in $(seq 1 120); do
+    admin "$SYSTEM_BRANCH" query 'select 1' >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  fail "the gel server did not answer on its admin socket"
+}
+
+# an edgeql string literal, quotes and backslashes escaped
+literal() {
+  local value="${1//\\/\\\\}"
+  printf "'%s'" "${value//\'/\\\'}"
+}
+
+# an edgeql name, quoted with backticks so any name a branch or role can have
+# is taken as it is
+name() {
+  # shellcheck disable=SC2016
+  printf '`%s`' "${1//\`/\`\`}"
+}
+
+branches() {
+  admin "$SYSTEM_BRANCH" query --output-format tab-separated 'select sys::Branch.name'
+}
+
+# read whole rather than with grep -q, which would stop reading at the first
+# match and fail the client writing the rest
+branch_exists() {
+  branches | grep -xF -- "$1" >/dev/null
+}
+
+role_exists() {
+  [[ "$(admin "$SYSTEM_BRANCH" query --output-format tab-separated "select exists (select sys::Role filter .name = $(literal "$1"))")" == "true" ]]
+}
+
+change_password() {
+  require USER_NAME NEW_PASSWORD
+  wait_for_server
+  query "$(any_branch)" <<<"alter role $(name "$USER_NAME") { set password := $(literal "$NEW_PASSWORD"); };"
+}
+
+# a branch other than the ones named, which a statement altering those can be
+# run on, since none can be altered while it is open. Empty when there is none
+any_branch() {
+  local branch excluded found
+  while read -r branch; do
+    [[ -n "$branch" ]] || continue
+    found=1
+    for excluded in "$@"; do
+      [[ "$branch" == "$excluded" ]] && found=""
+    done
+    if [[ -n "$found" ]]; then
+      echo "$branch"
+      return 0
+    fi
+  done < <(branches)
+}
+
+# every permission gel has but the one that makes a role a superuser, read from
+# the server so a release that adds one gives it to the accounts made after it
+permissions() {
+  admin "$SYSTEM_BRANCH" query --output-format tab-separated \
+    "select schema::Permission.name filter schema::Permission.name != 'sys::perm::superuser'" | paste -sd, -
+}
+
+# each account is given every permission but superuser, on every branch the
+# service holds and every one made after it, which is gel's own default
+create_user() {
+  require USER_NAME NEW_PASSWORD
+  wait_for_server
+
+  # made again on a service that already has it, it is given the password
+  if role_exists "$USER_NAME"; then
+    change_password
+    return
+  fi
+
+  query "$(any_branch)" <<<"create role $(name "$USER_NAME") { set password := $(literal "$NEW_PASSWORD"); set permissions := { $(permissions) }; };"
+}
+
+drop_user() {
+  require USER_NAME
+  wait_for_server
+
+  # dropped already, by a run that stopped before the service was told
+  role_exists "$USER_NAME" || return 0
+  query "$(any_branch)" <<<"drop role $(name "$USER_NAME");"
+}
+
+create_branch() {
+  require BRANCH
+  wait_for_server
+  branch_exists "$BRANCH" && return 0
+  query "$(any_branch)" <<<"create empty branch $(name "$BRANCH");"
+}
+
+# the apps connected to the branch are disconnected, as they would be from a
+# database that is dropped
+drop_branch() {
+  require BRANCH
+  wait_for_server
+  branch_exists "$BRANCH" || return 0
+  with_helper_branch query_on_helper "drop branch $(name "$BRANCH") force;"
+}
+
+# a branch of its own, made and dropped around a command, for the statements
+# that alter every branch a service holds, which none can be run on while it is
+# open
+HELPER_BRANCH=""
+
+with_helper_branch() {
+  local status=0
+  HELPER_BRANCH="dokku_helper_$$_$RANDOM"
+  query "$(any_branch)" <<<"create empty branch $(name "$HELPER_BRANCH");"
+  "$@" || status=$?
+  query "$(any_branch "$HELPER_BRANCH")" <<<"drop branch $(name "$HELPER_BRANCH") force;" ||
+    echo "unable to drop the branch $HELPER_BRANCH, which can be dropped by hand" >&2
+  HELPER_BRANCH=""
+  return "$status"
+}
+
+query_on_helper() {
+  query "$HELPER_BRANCH" <<<"$1"
+}
+
+# the branch is emptied of its schema and its data, and kept, as are the
+# accounts, which belong to the server
+reset() {
+  require BRANCH
+  wait_for_server
+  branch_exists "$BRANCH" || fail "the branch $BRANCH does not exist"
+  query "$BRANCH" <<<"reset schema to initial;"
+}
+
+export_branch() {
+  require BRANCH
+  wait_for_server
+  admin "$BRANCH" dump -
+}
+
+# a dump of each branch, named after it, in a tar. The dump gel makes of every
+# branch at once also holds the roles with their password hashes, which belong
+# to the service rather than to its data, so the branches are dumped one by one
+export_all() {
+  local branch dir
+  wait_for_server
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+
+  while read -r branch; do
+    [[ -n "$branch" ]] || continue
+    [[ "$branch" == dokku_helper_* || "$branch" == dokku_import_* ]] && continue
+    admin "$branch" dump "$dir/$branch.dump" >&2
+  done < <(branches)
+
+  tar -C "$dir" -cf - .
+}
+
+# restores a dump into a new branch of its own, printing the branch's name. A
+# dump that cannot be restored leaves nothing behind
+restore_aside() {
+  local file="$1" restored
+  restored="dokku_import_$$_$RANDOM"
+  query "$(any_branch)" <<<"create empty branch $(name "$restored");"
+  if ! admin "$restored" restore "$file" >&2; then
+    query "$(any_branch "$restored")" <<<"drop branch $(name "$restored") force;" || true
+    return 1
+  fi
+  echo "$restored"
+}
+
+# puts a restored branch in the place of the one it replaces, which is dropped
+# first, disconnecting the apps connected to it. Run on the helper branch
+replace_branch() {
+  local restored="$1" branch="$2"
+  if branch_exists "$branch"; then
+    query_on_helper "drop branch $(name "$branch") force;"
+  fi
+  query_on_helper "alter branch $(name "$restored") rename to $(name "$branch");" ||
+    fail "the import of $branch was restored into the branch $restored, which could not be renamed to $branch"
+}
+
+drop_restored() {
+  local restored
+  for restored in "$@"; do
+    query "$(any_branch "$restored")" <<<"drop branch $(name "$restored") force;" || true
+  done
+}
+
+import_branch() {
+  local dir restored
+  require BRANCH
+  wait_for_server
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+
+  cat >"$dir/import.dump"
+  restored="$(restore_aside "$dir/import.dump")" || fail "unable to restore the dump, so $BRANCH is left as it was"
+  with_helper_branch replace_branch "$restored" "$BRANCH"
+}
+
+# every branch in the archive is restored before any is replaced, so an archive
+# with one dump that cannot be restored replaces nothing
+import_all() {
+  local dir file branch restored
+  local -a names restoreds
+  wait_for_server
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+
+  tar -C "$dir" -xf - || fail "unable to read the archive"
+  for file in "$dir"/*.dump; do
+    [[ -f "$file" ]] || continue
+    branch="$(basename "$file" .dump)"
+    if ! restored="$(restore_aside "$file")"; then
+      drop_restored "${restoreds[@]}"
+      fail "unable to restore the dump of $branch, so every branch is left as it was"
+    fi
+    names+=("$branch")
+    restoreds+=("$restored")
+  done
+  [[ "${#names[@]}" -gt 0 ]] || fail "the archive holds no dump of any branch"
+
+  replace_all() {
+    local i
+    for i in "${!names[@]}"; do
+      replace_branch "${restoreds[$i]}" "${names[$i]}"
+    done
+  }
+  with_helper_branch replace_all
+}
+
+main() {
+  local action="${1:-}"
+  shift || true
+
+  case "$action" in
+  change-password) change_password ;;
+  create-user) create_user ;;
+  drop-user) drop_user ;;
+  create-branch) create_branch ;;
+  drop-branch) drop_branch ;;
+  export) export_branch ;;
+  export-all) export_all ;;
+  import) import_branch ;;
+  import-all) import_all ;;
+  reset) reset ;;
+  *)
+    echo "usage: dokku-gel change-password|create-user|drop-user|create-branch|drop-branch|export|export-all|import|import-all|reset" >&2
+    exit 2
+    ;;
+  esac
+}
+
+main "$@"

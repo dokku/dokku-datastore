@@ -38,6 +38,7 @@ func TestAccountFlagsAreDocumentedWhereTheyAreTaken(t *testing.T) {
 		"postgres":   {database: true, user: true, dumpsDatabase: true},
 		"mongo":      {database: true, user: true, dumpsDatabase: true},
 		"documentdb": {database: true, user: true, dumpsDatabase: true},
+		"gel":        {database: true, user: true, dumpsDatabase: true},
 		"redis":      {database: true, user: true},
 		"solr":       {database: true, dumpsDatabase: true},
 		"memcached":  {},

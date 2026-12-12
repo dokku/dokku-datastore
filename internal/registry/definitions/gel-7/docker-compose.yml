@@ -1,0 +1,237 @@
+---
+# gel, formerly edgedb, the graph-relational database built on postgres. No
+# major reads the data directory another left behind, so there is one
+# definition for each, and the image's tags lead with the major
+services:
+  gel:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    environment:
+      # named here rather than left to the image's default, so that it follows
+      # a moved volume
+      GEL_SERVER_DATADIR: "{{ .Target.data }}"
+
+      # gel only serves its binary protocol over tls. The certificate is the
+      # one made when the service was created, or one of the operator's own
+      # written over it, rather than one the server makes in its data
+      # directory, so it is kept where the other datastores keep theirs
+      GEL_SERVER_TLS_CERT_FILE: "{{ .Target.certs }}/server.crt"
+      GEL_SERVER_TLS_KEY_FILE: "{{ .Target.certs }}/server.key"
+
+      # the branch a client lands on when it names none, made when the data
+      # directory is
+      GEL_SERVER_DEFAULT_BRANCH: "{{ .DefaultDatabase }}"
+
+      # the image hands the server the admin password inside the statement it
+      # bootstraps with, as an argument anyone on the host can read. Given a
+      # statement of its own to bootstrap with, it makes the admin account with
+      # no password, which no client can log in with, and the password is set
+      # through the admin socket once the server is up
+      GEL_SERVER_BOOTSTRAP_COMMAND: "select 1"
+
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /var/lib/gel/data
+      - type: bind
+        source: "{{ .HostRoot }}/certs"
+        target: /certs
+
+    # the binary protocol and http, on one port
+    ports:
+      - name: native
+        target: 5656
+        primary: true
+
+x-dokku:
+  plugin: gel
+  title: Gel
+  scheme: gel
+  alias: GEL
+  alt_alias: DOKKU_GEL
+
+  # the certificate the service is created with names no host, which a
+  # client checks by default, so the url asks for the connection to be
+  # encrypted without verifying the certificate. The plugin readme explains
+  # how a client verifies it instead
+  dsn: "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}/{{ .Database }}?tls_security=insecure"
+
+  wait: native
+
+  # a database is a branch, made empty, and every account reaches every branch
+  databases:
+    create:
+      exec: ["dokku-gel", "create-branch"]
+      env:
+        BRANCH: "{{ .Args.database }}"
+    destroy:
+      exec: ["dokku-gel", "drop-branch"]
+      env:
+        BRANCH: "{{ .Args.database }}"
+
+  # the service's own account is the admin superuser the image makes, which is
+  # what a gel client logs in as unless told otherwise. Each account made in
+  # the service is a role given every permission but superuser, on every
+  # branch, including the ones made after it
+  users:
+    default: admin
+    secret: password
+    reserved: [admin]
+    create:
+      exec: ["dokku-gel", "create-user"]
+      env:
+        USER_NAME: "{{ .Args.user }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+    destroy:
+      exec: ["dokku-gel", "drop-user"]
+      env:
+        USER_NAME: "{{ .Args.user }}"
+    change:
+      exec: ["dokku-gel", "change-password"]
+      env:
+        USER_NAME: "{{ .Args.user }}"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 16
+      env: SERVICE_PASSWORD
+
+      # kept by gel, so it is told the new one while it runs
+      change:
+        exec: ["dokku-gel", "change-password"]
+        env:
+          USER_NAME: admin
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    # the certificate, made before the service runs rather than after. It is
+    # left alone once it exists, so a service keeps the identity it was created
+    # with rather than being given a new one each time its container is remade.
+    # It is not a certificate authority, since gel's clients refuse a server
+    # presenting one as its own certificate. The files are handed to the user
+    # the image runs gel as, which refuses a
+    # key anyone else can read, and the directory stays with dokku, so destroy
+    # can remove what is inside it
+    pre_create:
+      user: "0"
+      entrypoint: ""
+      volumes:
+        - type: bind
+          source: "{{ .HostRoot }}/certs"
+          target: /certs
+      exec:
+        - sh
+        - -c
+        - >-
+          test -f /certs/server.key ||
+          (openssl req -new -newkey rsa:4096 -x509 -days 365000 -nodes
+          -subj "/CN=Gel Server" -addext basicConstraints=critical,CA:FALSE -addext extendedKeyUsage=serverAuth
+          -out /certs/server.crt -keyout /certs/server.key >/dev/null 2>&1);
+          chown 999:999 /certs/server.key /certs/server.crt &&
+          chmod 600 /certs/server.key && chmod 644 /certs/server.crt
+
+    # the admin account is made with no password, so it is given the service's
+    # once the server answers and before anything is told the service exists
+    post_create:
+      exec: ["dokku-gel", "change-password"]
+      env:
+        USER_NAME: admin
+        NEW_PASSWORD: "{{ .Secret.password }}"
+
+  # the certificate the server was started with, so that a client off the host
+  # can verify it is talking to this service. Read from the running container
+  # rather than the host, which keeps it following a moved certs volume
+  custom_commands:
+    certificate:
+      description: print the certificate the {{.Title}} service encrypts connections with
+      documentation: |
+        print the certificate the {{.Title}} service encrypts connections with
+        > NOTE: the service must be running
+        dokku {{.Command "certificate"}} lollipop
+        save it to verify the server from a client off the host
+        dokku {{.Command "certificate"}} lollipop > server.crt
+      exec: ["cat", "{{ .Target.certs }}/server.crt"]
+
+  # every command runs gel's own client in the service's container. Each but
+  # connect reaches the server through its admin socket, which takes no
+  # password, so none is ever handed to the client
+  commands:
+    # over the loopback interface as the account and on the branch given, with
+    # every setting read from the environment rather than from arguments. The
+    # certificate is the server's own, so it is not checked
+    connect:
+      exec: ["gel"]
+      env:
+        GEL_HOST: 127.0.0.1
+        GEL_PORT: "5656"
+        GEL_USER: "{{ .Username }}"
+        GEL_PASSWORD: "{{ .Password }}"
+        GEL_BRANCH: "{{ .Database }}"
+        GEL_CLIENT_TLS_SECURITY: insecure
+
+    export:
+      exec: ["dokku-gel", "export"]
+      env:
+        BRANCH: "{{ .Database }}"
+
+      # a tar of a dump of each branch. The roles, which the dump gel makes of
+      # every branch carries with their password hashes, are left out
+      all_databases:
+        exec: ["dokku-gel", "export-all"]
+
+    # gel only restores into an empty branch, so the dump is restored into a
+    # branch of its own, which only replaces the one named once it is whole
+    import:
+      stdin: true
+      exec: ["dokku-gel", "import"]
+      env:
+        BRANCH: "{{ .Database }}"
+
+      # each branch in the archive replaces the one of the same name, and
+      # the branches it does not hold are left alone
+      all_databases:
+        stdin: true
+        exec: ["dokku-gel", "import-all"]
+
+    # the branch is emptied of its schema and its data. The accounts belong
+    # to the server rather than to a branch, so every one survives it
+    reset:
+      exec: ["dokku-gel", "reset"]
+      env:
+        BRANCH: "{{ .Database }}"
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Connecting a client
+      body: |
+        a linked app is given a 'gel://' url, which every {{.Title}} client reads, but the clients look for it under 'GEL_DSN' rather than the 'GEL_URL' a link sets.
+        link the service under the name the client reads:
+        dokku {{.Command "link"}} lollipop playground --env-var GEL_DSN
+        a database is a {{.Title}} branch, and every user made in the service can use every branch, including the ones made after it, but is not a superuser.
+
+    - title: Encrypting connections with TLS
+      body: |
+        {{.Title}} only accepts encrypted connections, and every service is created with a self-signed certificate.
+        the certificate and its key are kept in '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs', and are kept when the service is rebuilt or upgraded.
+        the certificate names no host, which a {{.Title}} client checks by default, so the url a linked app is given asks for the connection to be encrypted without checking the certificate, with 'tls_security=insecure'.
+        to also check that the client is talking to this service, save its certificate and have the client verify the server with it, without checking the host it names:
+        dokku {{.Command "certificate"}} lollipop > server.crt
+            gel://admin:PASSWORD@db.example.com:5656/lollipop?tls_security=no_host_verification&tls_ca_file=server.crt
+        to use a certificate of your own, write it and its key over the ones the service was created with as root, and restart the service.
+        writing over the files rather than replacing them keeps the owner and mode the server needs to read its key:
+            sudo sh -c 'cat server.crt > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.crt'
+            sudo sh -c 'cat server.key > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.key'
+        dokku {{.Command "restart"}} lollipop
+
+    - title: What an export holds
+      body: |
+        an export is the dump 'gel dump' makes of one branch, its schema and its data.
+        an import replaces the branch, and is restored into a branch of its own first, so the branch is left as it was if the dump cannot be restored.
+        the apps connected to the branch are disconnected as it is replaced.
+        dokku {{.Command "export"}} lollipop > data.dump
+        dokku {{.Command "import"}} lollipop < data.dump
+        with '--all-databases', an export is a tar holding a dump of every branch, and an import replaces each branch it holds and leaves the others alone.
+        the accounts are not exported, since they belong to the service rather than to a branch.

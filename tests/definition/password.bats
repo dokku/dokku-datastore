@@ -186,6 +186,12 @@ logs_in() {
       docker container run --rm -i --network "container:$container" busybox:1.37.0 timeout 5 nc 127.0.0.1 4222 |
       grep -q PONG
     ;;
+  # over the loopback interface rather than the admin socket, which lets the
+  # admin account in without a password
+  gel:password)
+    docker container exec --env GEL_HOST=127.0.0.1 --env GEL_USER=admin --env "GEL_PASSWORD=$password" \
+      --env GEL_CLIENT_TLS_SECURITY=insecure "$container" gel query 'select 1' >/dev/null
+    ;;
   graphite:password)
     container_inspect "$container" '{{ json .Config.Env }}' | grep -qF "\"GRAPHITE_PASSWORD=$password\""
     ;;
