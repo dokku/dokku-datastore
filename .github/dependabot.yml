@@ -75,6 +75,16 @@ updates:
       interval: "daily"
 
   - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/gel-7"
+    schedule:
+      interval: "daily"
+    # no gel major reads the data directory another left behind, so crossing
+    # one here would start a service on data its server cannot read
+    ignore:
+      - dependency-name: "geldata/gel"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: "docker"
     directory: "/internal/registry/definitions/graphite"
     schedule:
       interval: "daily"

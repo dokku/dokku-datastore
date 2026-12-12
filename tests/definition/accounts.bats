@@ -270,6 +270,7 @@ app_url() {
   mysql | mariadb) statement="SELECT CONCAT(SUBSTRING_INDEX(CURRENT_USER(), '@', 1), ':', DATABASE());" expected="painter:atelier" ;;
   clickhouse) statement="SELECT concat(currentUser(), ':', currentDatabase())" expected="painter:atelier" ;;
   mongo | documentdb) statement="db.runCommand({connectionStatus: 1}).authInfo.authenticatedUsers[0].user + ':' + db.getName()" expected="painter:atelier" ;;
+  gel) statement="select global sys::current_role ++ ':' ++ sys::get_current_branch();" expected="painter:atelier" ;;
   *) skip "no statement reports the account $PLUGIN connects as" ;;
   esac
 

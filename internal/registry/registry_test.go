@@ -524,6 +524,110 @@ func TestElasticmqHasNoCredentials(t *testing.T) {
 // its data exported, imported and reset from the image the plugin ships dumps to
 // s3 with, which every host already has, rather than from an image only these
 // commands would pull.
+// Gel's image bootstraps the admin account with the password inside a statement
+// it hands the server as an argument, which anyone on the host could read, so a
+// service is bootstrapped with a statement of its own and given the password
+// afterwards, through the admin socket.
+func TestGelBootstrapsWithoutItsPassword(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	gel, ok := loaded.Definition("gel-7")
+	if !ok {
+		t.Fatal("expected a gel-7 definition")
+	}
+
+	bootstrap, ok := gel.Service.Environment["GEL_SERVER_BOOTSTRAP_COMMAND"]
+	if !ok {
+		t.Fatal("expected gel to be bootstrapped with a statement of its own")
+	}
+	if strings.Contains(bootstrap, "{{") {
+		t.Errorf("expected the bootstrap statement to name nothing of the service, got %q", bootstrap)
+	}
+
+	for name, value := range gel.Service.Environment {
+		if strings.Contains(value, ".Secret") {
+			t.Errorf("%s hands the container a secret, which the image would bootstrap with as an argument", name)
+		}
+	}
+
+	hook := gel.Dokku.Hooks.PostCreate
+	if hook == nil {
+		t.Fatal("expected gel to give the admin account its password once the server is up")
+	}
+	if !slices.Equal(hook.Exec, []string{"dokku-gel", "change-password"}) {
+		t.Errorf("expected the post_create hook to change the password, got %v", hook.Exec)
+	}
+	if hook.Env["USER_NAME"] != "admin" || hook.Env["NEW_PASSWORD"] != "{{ .Secret.password }}" {
+		t.Errorf("expected the post_create hook to give admin the service password, got %v", hook.Env)
+	}
+}
+
+// The certificate a gel service is created with names no host, which a client
+// checks by default, so the url a linked app is given asks for an encrypted
+// connection without checking it, or the app could not connect at all.
+func TestGelURLDoesNotVerifyTheCertificate(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	gel, ok := loaded.Definition("gel-7")
+	if !ok {
+		t.Fatal("expected a gel-7 definition")
+	}
+
+	if !strings.HasSuffix(gel.Dokku.DSN, "?tls_security=insecure") {
+		t.Errorf("expected the dsn to end in ?tls_security=insecure, got %q", gel.Dokku.DSN)
+	}
+}
+
+// Gel's data commands reach the server through its admin socket inside the
+// service's container, which takes no password, so none of them is handed one.
+func TestGelDataCommandsAreHandedNoPassword(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	gel, ok := loaded.Definition("gel-7")
+	if !ok {
+		t.Fatal("expected a gel-7 definition")
+	}
+
+	commands := map[string]*definition.Command{}
+	for _, name := range []string{"export", "import", "reset"} {
+		command, declared := gel.Dokku.Commands[name]
+		if !declared {
+			t.Errorf("expected gel to declare %s", name)
+			continue
+		}
+		commands[name] = &command
+		if command.AllDatabases != nil {
+			commands[name+".all_databases"] = command.AllDatabases
+		}
+	}
+	for _, name := range []string{"export", "import"} {
+		if _, declared := commands[name+".all_databases"]; !declared {
+			t.Errorf("expected gel to declare %s for every database", name)
+		}
+	}
+
+	for name, command := range commands {
+		if command.Mode != "" && command.Mode != definition.ModeService {
+			t.Errorf("%s runs in mode %q rather than in the service's container", name, command.Mode)
+		}
+
+		for key, value := range command.Env {
+			if strings.Contains(value, ".Secret") || strings.Contains(value, ".Password") {
+				t.Errorf("%s is handed a password in %s", name, key)
+			}
+		}
+	}
+}
+
 func TestEtcdSidecarImageIsOnePluginShips(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -1769,6 +1873,7 @@ func TestEveryDatastoreWithManyDatabasesExportsThemAll(t *testing.T) {
 		"clickhouse": true,
 		"couchdb":    true,
 		"documentdb": true,
+		"gel":        true,
 		"mariadb":    true,
 		"mongo":      true,
 		"mysql":      true,
@@ -3096,6 +3201,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"elasticsearch-8":           {"config", "data"},
 		"elasticsearch-9":           {"config", "data"},
 		"etcd":                      {"data"},
+		"gel-7":                     {"data", "certs"},
 		"graphite":                  {"data/grafana", "data/whisper", "data/graphite-web/graphite.db", "config"},
 		"kafka":                     {"data", "config", "secrets", "tools"},
 		"mariadb":                   {"config", "data"},
@@ -3625,6 +3731,7 @@ func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 		"clickhouse": {makes: true, users: true},
 		"couchdb":    {makes: true, users: true},
 		"documentdb": {makes: true, users: true},
+		"gel":        {makes: true, users: true},
 		"kafka":      {users: true},
 		"mariadb":    {makes: true, users: true},
 		"mongo":      {makes: true, users: true},

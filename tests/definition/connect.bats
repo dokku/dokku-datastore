@@ -24,6 +24,10 @@ mongo | documentdb)
   STATEMENT="print('streamed')"
   EXPECTED="streamed"
   ;;
+gel)
+  STATEMENT="select 'streamed';"
+  EXPECTED="streamed"
+  ;;
 memcached)
   STATEMENT="version"
   EXPECTED="VERSION"

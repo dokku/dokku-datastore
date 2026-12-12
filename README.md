@@ -553,6 +553,30 @@ dokku documentdb:import lollipop < data.dump
 
 `upgrade --definition documentdb-pg18` moves a service off `documentdb-pg17` by exporting every database and importing it into an empty cluster, as [migrating data between definitions](#migrating-data-between-definitions) describes. A dump made through the gateway holds none of the accounts, so the service's own account and every user and database made in it are made again, with the passwords they had, before the data is imported.
 
+## Gel
+
+Gel, formerly EdgeDB, is a graph-relational database built on postgres, run from `geldata/gel`. No major reads the data directory another left behind, so its definitions are split by major, and `gel-7` is the only one so far. A service serves gel's binary protocol and its http api on port 5656. A linked app is given a `gel://` url in `GEL_URL`, which every gel client reads, though the clients look for it under `GEL_DSN`, which `link --env-var GEL_DSN` sets instead.
+
+```shell
+dokku gel:create lollipop
+dokku gel:link lollipop playground --env-var GEL_DSN
+```
+
+A database is a gel branch. A service is created with a branch named after it, which is the one a client lands on when it names none, and `create-database` makes an empty one. The service's own account is `admin`, the superuser the image makes. Each user made with `create-user` is a role given every permission gel has but superuser, on every branch, including the ones made after it, so it can change a branch's schema and data but cannot manage roles or the server.
+
+The image bootstraps the admin account with its password inside a statement it hands the server as an argument, where anyone on the host could read it in the process list. A service is instead bootstrapped with a statement of its own, which leaves `admin` with no password that any client could log in with, and is given the service password through the server's admin socket once it answers and before anything is told the service exists. Every account, branch and data command reaches the server through that socket inside the container, so no password is handed to any of them, and a password changed with `set` is told to gel while it runs.
+
+Gel only accepts encrypted connections, and every service is created with a self-signed certificate in its `certs` directory, as a postgres service is. The certificate names no host, which a gel client checks by default, so the url a linked app is given carries `tls_security=insecure`, which encrypts the connection without checking the certificate. `certificate` prints it, and a client verifies the server with it by setting `tls_security=no_host_verification` and `tls_ca_file` instead. A certificate of your own is written over `certs/server.crt` and `certs/server.key` as root and served once the service is restarted.
+
+An export is the dump `gel dump` makes of the branch, its schema and its data. Gel only restores into an empty branch, so an import restores the dump into a branch of its own first, and replaces the one named with it only once it is whole, which leaves the branch as it was when the dump cannot be restored. The apps connected to the branch are disconnected as it is replaced. `reset` empties the branch of its schema and its data, and the accounts, which belong to the server rather than to a branch, are kept.
+
+```shell
+dokku gel:export lollipop > data.dump
+dokku gel:import lollipop < data.dump
+```
+
+With `--all-databases`, an export is a tar holding a dump of each branch, named after it. Gel's own dump of every branch carries the roles along with their password hashes, which belong to the service rather than to its data, and restoring it would give `admin` the password of the service it came from, so the branches are dumped one by one instead and the roles are left out. An import restores every branch in the archive before replacing any, so an archive with a dump that cannot be restored replaces nothing, and the branches the archive does not hold are left alone.
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -844,7 +868,7 @@ They may be given at `create`, `clone` and `upgrade` as well, with `--volume-tar
 dokku-datastore create redis lollipop --volume-target data=/srv/redis
 ```
 
-Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, etcd's data, documentdb's cluster, the certificates postgres serves and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
+Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, etcd's data, documentdb's cluster, gel's data, the certificates postgres and gel serve and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
 
 Some targets are refused before anything is written:
 
@@ -921,7 +945,7 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, documentdb, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka, qdrant, elasticmq and etcd have no databases, so they refuse the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, documentdb, gel, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka, qdrant, elasticmq and etcd have no databases, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
@@ -929,6 +953,7 @@ What the dump holds is up to each datastore:
 - mysql and mariadb dump every database but `mysql`, `sys`, `information_schema` and `performance_schema`, as root. Each database is dropped and made again as it is loaded.
 - mongo dumps every database as the admin account. `mongodump` cannot leave a database out of such a dump, so `admin`, `config` and `local` are left out when it is loaded instead.
 - documentdb dumps every database as the service's account, which reaches every one, and leaves out `admin`, `config` and `local` when it is loaded, as mongo does. The accounts are not in the dump.
+- gel dumps every branch on its own into a tar, leaving out the roles that gel's own dump of every branch carries. Every branch is restored beside the live one before any is swapped in, so an archive that fails to restore leaves them all as they were.
 - couchdb dumps every database whose name does not start with `_`, keyed by name.
 - clickhouse backs up every database but the ones it keeps for itself, under the names they have, leaving out `default` when it holds no tables. Every database is restored beside the live one before any is swapped in, so an archive that fails to restore leaves them all as they were.
 
@@ -1000,6 +1025,7 @@ How the data is deleted is up to each datastore:
 - mysql and mariadb drop the database, ending the sessions in it, and create it again with the character set and collation it had. Grants on the database are kept.
 - mongo drops the database. The service account is kept, since mongo stores accounts apart from the database they belong to.
 - documentdb drops the database. Every account is kept, since they belong to the server rather than to a database.
+- gel empties the branch of its schema and its data. Every account is kept, since they belong to the server rather than to a branch.
 - redis, valkey and memcached flush every key.
 - clickhouse drops the database and creates it again as it was declared.
 - omnisci drops every view and table in the database.
@@ -1044,7 +1070,7 @@ dokku mysql:set lollipop import-args -- "--max-allowed-packet=1G"
 dokku mysql:set lollipop export-args
 ```
 
-A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres, mongo and documentdb do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant, elasticmq and etcd dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
+A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres, mongo and documentdb do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant, elasticmq, etcd and gel dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
 
 ## Clickhouse export and import
 
@@ -1311,7 +1337,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra, etcd and documentdb change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra, etcd, documentdb and gel change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 
@@ -1746,13 +1772,14 @@ dokku postgres:info lollipop --users
 
 `create-user` generates a password the way `create` does when none is given, and one of your own may follow the user name. `set-user-password` gives a user a new one, generated the same way when none is given, and rewrites the url of every app linked as that user, restarting it unless `--no-restart` is given. The apps linked as any other user hold nothing the change touches and are left alone, and the same is true of the password of the user the service was created with, which is still changed with `set lollipop password`. `destroy-database` and `destroy-user` remove what was made, asking first unless `--force` is given, and refuse while an app is linked to it. The database and user a service was created with are only removed with the service. A name may only contain lowercase letters, digits and `_`, start with a letter or `_`, and be at most 32 characters long, and the names a datastore keeps for itself are refused.
 
-Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. A cassandra user is a role granted every permission on every keyspace the service holds, but cannot manage roles. Users and databases are made by the `cassandra` superuser, which logs in with the service's root password. A documentdb user is the exception: documentdb has no role reaching only some databases, so each is given every database and the server to manage, the same as its `admin` account. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
+Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. A cassandra user is a role granted every permission on every keyspace the service holds, but cannot manage roles. Users and databases are made by the `cassandra` superuser, which logs in with the service's root password. A gel user is a role given every permission gel has but superuser, on every branch, so it cannot manage roles or the server. A documentdb user is the exception: documentdb has no role reaching only some databases, so each is given every database and the server to manage, the same as its `admin` account. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
 
 | datastore                                   | databases                                  | users |
 | ------------------------------------------- | ------------------------------------------ | ----- |
 | cassandra                                   | keyspaces, made with `create-database`     | yes   |
 | clickhouse, couchdb, mariadb, mongo, mysql  | made with `create-database`                | yes   |
 | documentdb                                  | made with `create-database`                | yes   |
+| gel                                         | branches, made with `create-database`      | yes   |
 | omnisci, postgres and every postgres flavor | made with `create-database`                | yes   |
 | artemis, kafka, opensearch                  | none                                       | yes   |
 | rabbitmq                                    | vhosts, made with `create-database`        | yes   |
