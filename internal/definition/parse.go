@@ -661,7 +661,15 @@ func validateAccounts(definition Definition) error {
 			return fmt.Errorf("x-dokku.databases.fixed is %d, which is not a number of databases", databases.Fixed)
 		}
 
+		if !databases.NamingRule().Known() {
+			return fmt.Errorf("x-dokku.databases.naming is %q, which is not %q or empty", databases.Naming, DatabaseNamingS3Bucket)
+		}
+
 		if databases.Fixed > 0 {
+			if databases.Naming != "" {
+				return fmt.Errorf("x-dokku.databases.naming names the databases a datastore makes, and a fixed database is never made")
+			}
+
 			if databases.Create != nil || databases.Destroy != nil {
 				return fmt.Errorf("x-dokku.databases declares fixed databases alongside create or destroy, but a fixed database is never made")
 			}

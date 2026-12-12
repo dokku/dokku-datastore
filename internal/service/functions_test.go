@@ -138,6 +138,55 @@ func TestCheckReservedServiceName(t *testing.T) {
 	}
 }
 
+// A datastore whose databases are s3 buckets refuses a service whose bucket,
+// named after it, s3 would refuse, rather than create a service with no bucket
+func TestCheckReservedServiceNameRefusesAnInvalidBucket(t *testing.T) {
+	buckets := definition.Definition{Dokku: definition.Dokku{
+		Title: "SeaweedFS",
+		Databases: &definition.Databases{
+			Naming:  definition.DatabaseNamingS3Bucket,
+			Create:  &definition.Command{Exec: []string{"create"}},
+			Destroy: &definition.Command{Exec: []string{"destroy"}},
+		},
+	}}
+
+	tests := []struct {
+		serviceName string
+		refused     bool
+	}{
+		{serviceName: "ab", refused: true},
+		{serviceName: "paint_", refused: true},
+		{serviceName: "-paint", refused: true},
+		{serviceName: "Paint_Shop"},
+		{serviceName: "lollipop"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.serviceName, func(t *testing.T) {
+			err := CheckReservedServiceName(buckets, test.serviceName)
+			if !test.refused {
+				if err != nil {
+					t.Fatalf("expected no error, got %q", err)
+				}
+				return
+			}
+
+			if !errors.Is(err, ErrReservedServiceName) {
+				t.Fatalf("expected %q, got %v", ErrReservedServiceName, err)
+			}
+
+			if !strings.Contains(err.Error(), "SeaweedFS cannot hold") {
+				t.Errorf("expected the error to say the datastore cannot hold the database, got %q", err)
+			}
+		})
+	}
+
+	// a short name is fine for a datastore whose databases are identifiers
+	if err := CheckReservedServiceName(definition.Definition{}, "ab"); err != nil {
+		t.Errorf("expected no error under the default naming, got %q", err)
+	}
+}
+
 // A datastore that names a service's account after it, and keeps some starts of
 // names for accounts of its own, refuses a service whose account would have
 // one, since that account could never be used.

@@ -171,6 +171,11 @@ type DocumentationData struct {
 	MakesDatabases bool
 	FixedDatabases int
 
+	// DatabaseNameRule completes "a database name may only ..." for the names
+	// create-database takes, which is s3's rule for bucket names on a
+	// datastore whose databases are buckets
+	DatabaseNameRule string
+
 	// Users is whether a service can be given users beside its own, which an
 	// app can be linked as
 	Users bool
@@ -289,7 +294,9 @@ func NewDocumentationData(input DocumentationDataInput) DocumentationData {
 		Databases:      databases != nil,
 		MakesDatabases: databases.Makes(),
 		FixedDatabases: fixedDatabases,
-		Users:          input.Datastore.SupportsUsers(),
+
+		DatabaseNameRule: databases.NamingRule().Rule(),
+		Users:            input.Datastore.SupportsUsers(),
 	}
 }
 
