@@ -10,7 +10,7 @@ set -eo pipefail
 DOMAIN="${1:-}"
 SERVICE="${SEAWEEDFS_SERVICE:?the service name is passed by the definition}"
 CONTAINER="${SEAWEEDFS_CONTAINER:?the container name is passed by the definition}"
-PORT="${SEAWEEDFS_ADMIN_PORT:?the admin ui's port is passed by the definition}"
+PORT="${SEAWEEDFS_ADMIN_PORT:?the admin ui port is passed by the definition}"
 HELPER="/usr/local/bin/dokku-seaweedfs-nginx"
 
 upstream="$(docker container inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CONTAINER" 2>/dev/null || true)"
