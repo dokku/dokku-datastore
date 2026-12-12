@@ -77,6 +77,9 @@ not_data() {
   # along with the conf it writes again from the environment. The data and
   # logs are kept on binds of their own
   /var/lib/neo4j/*) return 0 ;;
+  # the credentials seaweedfs reads, written again from the seeded passwords
+  # each time the service starts
+  /etc/seaweedfs/s3.json | /etc/seaweedfs/security.toml) return 0 ;;
   esac
   return 1
 }

@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Puts the service's admin ui behind an nginx vhost.
+#
+# This runs on the host rather than in a container, because what it produces is
+# configuration for the host's own nginx. It runs unprivileged: it works out
+# where the admin ui is and what to call it, and hands the finished vhost to the
+# helper that is allowed to write under /etc.
+set -eo pipefail
+
+DOMAIN="${1:-}"
+SERVICE="${SEAWEEDFS_SERVICE:?the service name is passed by the definition}"
+CONTAINER="${SEAWEEDFS_CONTAINER:?the container name is passed by the definition}"
+PORT="${SEAWEEDFS_ADMIN_PORT:?the admin ui's port is passed by the definition}"
+HELPER="/usr/local/bin/dokku-seaweedfs-nginx"
+
+upstream="$(docker container inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CONTAINER" 2>/dev/null || true)"
+if [[ -z "$upstream" ]]; then
+  echo "$SERVICE has no address to proxy to, so it is not running" >&2
+  exit 1
+fi
+
+server_names=""
+if [[ -n "$DOMAIN" ]]; then
+  server_names="$DOMAIN"
+else
+  # every global vhost gets a seaweedfs- name of its own, the way graphite's
+  # grafana gets a grafana- one
+  #
+  # the file is tested for rather than redirected from blindly: a missing one
+  # is an ordinary state, and the shell reports a failed redirection itself
+  # where a redirection of the reader's stderr would not catch it
+  vhost_file="${DOKKU_ROOT:-/home/dokku}/VHOST"
+  if [[ -f "$vhost_file" ]]; then
+    while read -r vhost; do
+      [[ -n "$vhost" ]] || continue
+      server_names="${server_names:+$server_names }seaweedfs-$SERVICE.$vhost"
+    done < <(tr '[:space:]' '\n' <"$vhost_file")
+  fi
+fi
+
+if [[ -z "$server_names" ]]; then
+  echo "no domain was given and no global vhost is set, so the admin ui has no name to answer to" >&2
+  exit 1
+fi
+
+# nginx has variables of its own, so the ones it reads at request time are
+# escaped here and the ones this script knows are not
+sudo "$HELPER" install "$SERVICE" <<NGINX
+upstream seaweedfs-$SERVICE {
+  server $upstream:$PORT;
+}
+
+server {
+  listen      [::]:80;
+  listen      80;
+  server_name $server_names;
+  access_log  /var/log/nginx/seaweedfs-$SERVICE-access.log;
+  error_log   /var/log/nginx/seaweedfs-$SERVICE-error.log;
+
+  location    / {
+    gzip             on;
+    gzip_min_length  1100;
+    gzip_buffers     4 32k;
+    gzip_types       text/css text/javascript text/xml text/plain text/x-component application/javascript application/x-javascript application/json application/xml application/rss+xml font/truetype application/x-font-ttf font/opentype application/vnd.ms-fontobject image/svg+xml;
+    gzip_vary        on;
+    gzip_comp_level  6;
+
+    proxy_pass  http://seaweedfs-$SERVICE;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host \$http_host;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Forwarded-Port \$server_port;
+    proxy_set_header X-Request-Start \$msec;
+  }
+}
+NGINX
+
+echo "The admin ui of $SERVICE is now available under the following url(s):"
+for name in $server_names; do
+  echo "       $name"
+done

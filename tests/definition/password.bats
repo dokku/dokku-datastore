@@ -34,7 +34,8 @@ secret_restarts_service() {
   awk '
     /^  secrets:/ { secrets = 1; next }
     secrets && /^  [^ ]/ { secrets = 0 }
-    secrets && (/rebuild: true/ || /mode: offline/) { found = 1 }
+    secrets && /^    [a-z_]+:/ { password = ($1 == "password:") }
+    secrets && password && (/rebuild: true/ || /mode: offline/) { found = 1 }
     END { exit !found }
   ' "$DEFINITION_ROOT/docker-compose.yml"
 }
@@ -153,6 +154,30 @@ logs_in() {
   # is the root account taking the password
   etcd:password)
     docker container exec --env "ETCDCTL_USER=root:$password" "$container" etcdctl get dokku >/dev/null
+    ;;
+  # listing the buckets is something only the service's own account may do,
+  # so a yes here is also the account keeping what it may do. The gateway
+  # answers a few seconds before the filer behind it, so it waits for it first
+  seaweedfs:password)
+    local _ status
+    for _ in $(seq 1 60); do
+      status="$(docker container exec --env "KEYS=$SERVICE:$password" "$container" sh -c \
+        'curl -s -o /dev/null -w "%{http_code}" --aws-sigv4 "aws:amz:us-east-1:s3" --user "$KEYS" http://127.0.0.1:8333/')"
+      [[ "$status" == 503 || "$status" == 500 || "$status" == 000 ]] || break
+      sleep 1
+    done
+    [[ "$status" == 200 ]]
+    ;;
+  # the admin ui, which logs in with a form that carries a token of its own
+  seaweedfs:root_password)
+    docker container exec --env "PASSWORD=$password" "$container" sh -c '
+      for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:23646/login && break; sleep 1; done
+      jar="$(mktemp)"
+      token="$(curl -sS -c "$jar" http://127.0.0.1:23646/login | sed -n "s/.*name=\"csrf_token\" value=\"\([^\"]*\)\".*/\1/p" | head -n 1)"
+      curl -sS -o /dev/null -w "%{redirect_url}" -b "$jar" -c "$jar" \
+        --data-urlencode "csrf_token=$token" -d username=admin --data-urlencode "password=$PASSWORD" \
+        http://127.0.0.1:23646/login
+    ' | grep -q "/admin$"
     ;;
   neo4j:password)
     docker container exec --env NEO4J_USERNAME=neo4j --env "NEO4J_PASSWORD=$password" "$container" \

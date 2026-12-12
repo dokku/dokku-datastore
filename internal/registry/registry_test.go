@@ -740,6 +740,194 @@ func TestNeo4jDataCommandsRunOffline(t *testing.T) {
 	}
 }
 
+// seaweedfsDefinition is the seaweedfs definition the registry ships
+func seaweedfsDefinition(t *testing.T) definition.Definition {
+	t.Helper()
+
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	seaweedfs, ok := loaded.Definition("seaweedfs")
+	if !ok {
+		t.Fatal("expected a seaweedfs definition")
+	}
+
+	return seaweedfs
+}
+
+// Seaweedfs takes a password from its config file, a security file or the
+// environment, and a flag would put it in the process list, so the container
+// is handed neither in its environment nor its command: the start script
+// reads them from files only it can read and writes the ones weed reads.
+func TestSeaweedFSIsNeverHandedItsPasswordsInTheEnvironment(t *testing.T) {
+	seaweedfs := seaweedfsDefinition(t)
+
+	for name, value := range seaweedfs.Service.Environment {
+		if strings.Contains(value, ".Secret") {
+			t.Errorf("%s hands the container a secret, which anyone able to inspect it could read", name)
+		}
+		if strings.HasPrefix(name, "AWS_") {
+			t.Errorf("%s has weed make an identity from the environment", name)
+		}
+	}
+
+	if !slices.Equal(seaweedfs.Service.Command, []string{"dokku-seaweedfs-start"}) {
+		t.Errorf("expected the start script to write the credentials, got %v", seaweedfs.Service.Command)
+	}
+	if seaweedfs.Service.Entrypoint == nil || *seaweedfs.Service.Entrypoint != "" {
+		t.Error("expected the image's entrypoint to be cleared, or it would hand the start script to weed")
+	}
+
+	seeded := map[string]string{"auth": ".Secret.password", "root_auth": ".Secret.root_password"}
+	for _, config := range seaweedfs.Service.Configs {
+		secret, ok := seeded[config.Source]
+		if !ok {
+			continue
+		}
+		delete(seeded, config.Source)
+
+		if config.Mode != "0600" || !config.Rewrite {
+			t.Errorf("expected %s to be readable by its owner alone and written each time, got mode %q rewrite %t", config.Source, config.Mode, config.Rewrite)
+		}
+		if content := seaweedfs.Configs[config.Source].Content; !strings.Contains(content, secret) {
+			t.Errorf("expected %s to hold %s, got %q", config.Source, secret, content)
+		}
+	}
+	for source := range seeded {
+		t.Errorf("expected a password to be seeded into %s", source)
+	}
+
+	start := string(seaweedfs.Rootfs["usr/local/bin/dokku-seaweedfs-start"])
+	for _, flag := range []string{"-adminPassword", "-admin.password", "-readOnlyPassword"} {
+		if strings.Contains(start, flag) {
+			t.Errorf("expected the start script never to pass %s, which puts a password in the process list", flag)
+		}
+	}
+}
+
+// The master, volume server and filer take no credentials, so only the s3
+// gateway binds the network, and the usage report and the catalogs the gateway
+// would otherwise serve are turned off.
+func TestSeaweedFSOnlyServesS3AndTheAdminUi(t *testing.T) {
+	seaweedfs := seaweedfsDefinition(t)
+
+	start := string(seaweedfs.Rootfs["usr/local/bin/dokku-seaweedfs-start"])
+	for _, flag := range []string{
+		"-ip=127.0.0.1",
+		"-ip.bind=127.0.0.1",
+		"-s3.ip.bind=0.0.0.0",
+		"-s3.port.iceberg=0",
+		"-s3.port.lance=0",
+		"-master.telemetry=false",
+		"-port.legacy=0",
+		"exec /entrypoint.sh server",
+	} {
+		if !strings.Contains(start, flag) {
+			t.Errorf("expected the start script to run weed with %s", flag)
+		}
+	}
+
+	// the admin ui decides for itself to bind the network because it has a
+	// password, which keeps its worker port on the loopback interface, so it
+	// is never given an address, and the server is given every one it has
+	if strings.Count(start, "-ip=") != 1 {
+		t.Error("expected only the server to be given an address")
+	}
+
+	ports := []string{}
+	for _, port := range seaweedfs.Service.Ports {
+		ports = append(ports, fmt.Sprintf("%s:%d", port.Name, port.Target))
+	}
+	if !slices.Equal(ports, []string{"native:8333", "admin:23646"}) {
+		t.Errorf("expected s3 and the admin ui to be the only ports, got %v", ports)
+	}
+}
+
+// A linked app is handed the account's keys and the bucket, and buckets are
+// named the way s3 takes them, which an underscore is not.
+func TestSeaweedFSURLNamesTheKeysAndTheBucket(t *testing.T) {
+	seaweedfs := seaweedfsDefinition(t)
+
+	if seaweedfs.Dokku.DSN != "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}/{{ .Database }}" {
+		t.Errorf("unexpected dsn %q", seaweedfs.Dokku.DSN)
+	}
+	if seaweedfs.Dokku.Scheme != "http" {
+		t.Errorf("expected the http scheme, which an s3 client takes as its endpoint, got %q", seaweedfs.Dokku.Scheme)
+	}
+	if rule := seaweedfs.Dokku.Databases.NamingRule(); rule != definition.DatabaseNamingS3Bucket {
+		t.Errorf("expected buckets to be named the way s3 takes them, got %q", rule)
+	}
+	if !slices.Contains(seaweedfs.Dokku.Users.Reserved, "anonymous") {
+		t.Error("expected the identity seaweedfs gives unauthenticated requests to be reserved")
+	}
+}
+
+// The identity the service was created with is told its new password while
+// the service runs, and the admin ui's is read as it starts.
+func TestSeaweedFSPasswordsChangeTheWayWeedReadsThem(t *testing.T) {
+	seaweedfs := seaweedfsDefinition(t)
+
+	password := seaweedfs.Dokku.Secrets["password"]
+	if password.Change == nil || password.RestartsService() {
+		t.Error("expected the service password to change without a restart")
+	}
+	if password.Change != nil && password.Change.Mode != "" {
+		t.Errorf("expected the password to change in the service's own container, which can signal weed, got mode %q", password.Change.Mode)
+	}
+
+	root := seaweedfs.Dokku.Secrets["root_password"]
+	if root.File != "ROOTPASSWORD" || !root.Rebuild {
+		t.Errorf("expected the admin ui's password to be ROOTPASSWORD, read as the container is made, got %+v", root)
+	}
+}
+
+// Each command that talks to s3 runs beside the service, in an image with the
+// aws cli, and export and import declare every bucket together.
+func TestSeaweedFSDataCommandsRunBesideTheService(t *testing.T) {
+	seaweedfs := seaweedfsDefinition(t)
+
+	commands := map[string]*definition.Command{
+		"databases.create":  seaweedfs.Dokku.Databases.Create,
+		"databases.destroy": seaweedfs.Dokku.Databases.Destroy,
+		"users.create":      seaweedfs.Dokku.Users.Create,
+		"users.destroy":     seaweedfs.Dokku.Users.Destroy,
+		"users.change":      seaweedfs.Dokku.Users.Change,
+		"post_create":       seaweedfs.Dokku.Hooks.PostCreate,
+	}
+	for _, name := range []string{"export", "import", "reset"} {
+		command := seaweedfs.Dokku.Commands[name]
+		commands[name] = &command
+	}
+	commands["export.all_databases"] = seaweedfs.Dokku.Commands["export"].AllDatabases
+	commands["import.all_databases"] = seaweedfs.Dokku.Commands["import"].AllDatabases
+
+	for name, command := range commands {
+		if command == nil {
+			t.Errorf("expected seaweedfs to declare %s", name)
+			continue
+		}
+		if command.Mode != definition.ModeSidecar || command.Image != "dokku/s3backup:0.20.0" {
+			t.Errorf("expected %s to run beside the service in dokku/s3backup, got mode %q image %q", name, command.Mode, command.Image)
+		}
+		for key, value := range command.Env {
+			if strings.Contains(value, ".Secret") && key != "SEAWEEDFS_SECRET_KEY" {
+				t.Errorf("%s hands a secret over as %s", name, key)
+			}
+		}
+		for _, argument := range command.Exec {
+			if strings.Contains(argument, ".Secret") || strings.Contains(argument, ".NewSecret") {
+				t.Errorf("%s passes a secret as an argument", name)
+			}
+		}
+	}
+
+	if _, ok := seaweedfs.Dokku.Commands["connect"]; ok {
+		t.Error("expected no connect, since s3 has no client to connect with")
+	}
+}
+
 func TestEtcdSidecarImageIsOnePluginShips(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -1990,6 +2178,7 @@ func TestEveryDatastoreWithManyDatabasesExportsThemAll(t *testing.T) {
 		"mongo":      true,
 		"mysql":      true,
 		"postgres":   true,
+		"seaweedfs":  true,
 	}
 	for _, name := range loaded.Names() {
 		t.Run(name, func(t *testing.T) {
@@ -2804,9 +2993,10 @@ func TestGraphiteSplitsThePrivilegedPart(t *testing.T) {
 	}
 }
 
-// Nothing else ships one, so the mechanism grants root to exactly one script in
-// the whole registry.
-func TestOnlyGraphiteShipsAPrivilegedScript(t *testing.T) {
+// Graphite and seaweedfs each ship one, to put the web ui they run behind the
+// host's nginx. Nothing else does, so the mechanism grants root to exactly
+// those scripts in the whole registry.
+func TestOnlyGraphiteAndSeaweedFSShipAPrivilegedScript(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
 		t.Fatalf("unable to load the registry: %s", err)
@@ -2818,7 +3008,7 @@ func TestOnlyGraphiteShipsAPrivilegedScript(t *testing.T) {
 			t.Fatalf("expected a %s definition", name)
 		}
 
-		if len(found.Privileged) > 0 && name != "graphite" {
+		if len(found.Privileged) > 0 && name != "graphite" && name != "seaweedfs" {
 			t.Errorf("%s ships a privileged script, which needs saying out loud", name)
 		}
 	}
@@ -3344,6 +3534,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"redis":                     {"config", "data"},
 		"qdrant":                    {"data", "snapshots"},
 		"rethinkdb":                 {"data"},
+		"seaweedfs":                 {"data", "config"},
 		"solr-7":                    {"data"},
 		"solr-8":                    {"data"},
 		"typesense":                 {"config", "data"},
@@ -3855,6 +4046,7 @@ func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 		"rabbitmq":   {makes: true, users: true},
 		"redis":      {fixed: 16, users: true},
 		"rethinkdb":  {makes: true},
+		"seaweedfs":  {makes: true, users: true},
 		"solr":       {makes: true},
 		"valkey":     {fixed: 16, users: true},
 	}

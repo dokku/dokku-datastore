@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Exports, imports and empties the buckets a service holds.
+
+Runs beside the service, sharing its network, so the s3 gateway is on the
+loopback interface, and talks to it through the aws cli as the identity the
+service was created with, which can reach every bucket.
+
+An export is a tar archive of a bucket's objects, each at its key. With every
+database, it holds a directory for each bucket the server has, named after it,
+holding that bucket's objects. Only the objects are kept: what they were
+uploaded with besides their contents is not, and the users and their keys
+belong to the service rather than to a bucket.
+
+An import reads the whole archive before it touches a bucket, and uploads each
+bucket's objects into a bucket of its own first, so an archive that cannot be
+read or uploaded replaces nothing. Only then is the bucket named made to hold
+what that one holds, on the server, and the one used for the upload removed.
+
+Called as export, import or reset, with the bucket and the keys in the
+environment. An export is written to stdout and an import read from stdin, so
+everything diagnostic goes to stderr.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+S3_ENDPOINT = "http://127.0.0.1:8333"
+
+# the bucket an import uploads into before it replaces the one named. Named
+# so that s3 takes it and no service's own bucket could be it
+STAGING_PREFIX = "dokku-import-"
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
+def aws(*arguments, check=True, capture=False):
+    """Runs the aws cli against the gateway as the service's own identity, with
+    the keys in the environment rather than in its arguments. Whatever it
+    reports goes to stderr, which keeps stdout for the archive."""
+    environment = dict(os.environ)
+    environment.update({
+        "AWS_ACCESS_KEY_ID": os.environ["SEAWEEDFS_ACCESS_KEY"],
+        "AWS_SECRET_ACCESS_KEY": os.environ["SEAWEEDFS_SECRET_KEY"],
+        "AWS_DEFAULT_REGION": "us-east-1",
+        "AWS_EC2_METADATA_DISABLED": "true",
+    })
+    return subprocess.run(
+        ["aws", "--endpoint-url", S3_ENDPOINT, *arguments],
+        env=environment,
+        check=check,
+        stdout=subprocess.PIPE if capture else sys.stderr,
+        stderr=subprocess.PIPE if capture else None,
+        text=True,
+    )
+
+
+def sync(source, destination, delete=False):
+    arguments = ["s3", "sync", source, destination, "--no-progress", "--only-show-errors"]
+    if delete:
+        arguments.append("--delete")
+    aws(*arguments)
+
+
+def wait_for_gateway():
+    """The s3 port answers a few seconds before the filer behind it is ready,
+    and a request made then fails, so each command waits until buckets can be
+    listed."""
+    for _ in range(120):
+        if aws("s3api", "list-buckets", "--cli-connect-timeout", "2", check=False, capture=True).returncode == 0:
+            return
+        time.sleep(1)
+    fail("the seaweedfs s3 gateway did not answer")
+
+
+def buckets():
+    listed = aws("s3api", "list-buckets", "--query", "Buckets[].Name", "--output", "text", capture=True)
+    return [name for name in listed.stdout.split() if name != "None" and not name.startswith(STAGING_PREFIX)]
+
+
+def bucket_exists(bucket):
+    return aws("s3api", "head-bucket", "--bucket", bucket, check=False, capture=True).returncode == 0
+
+
+def every_database():
+    return os.environ.get("SEAWEEDFS_ALL_DATABASES") == "true"
+
+
+def export():
+    wait_for_gateway()
+    database = os.environ["SEAWEEDFS_DATABASE"]
+
+    with tempfile.TemporaryDirectory() as workspace:
+        if every_database():
+            for bucket in buckets():
+                sync("s3://" + bucket, os.path.join(workspace, bucket))
+                os.makedirs(os.path.join(workspace, bucket), exist_ok=True)
+        else:
+            if not bucket_exists(database):
+                fail("the service has no bucket {}".format(database))
+            sync("s3://" + database, workspace)
+
+        with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+            for name in sorted(os.listdir(workspace)):
+                archive.add(os.path.join(workspace, name), arcname=name)
+
+
+def extract(workspace):
+    """Reads the whole archive from stdin, refusing any member that is not a
+    plain file or directory or that would land outside the workspace."""
+    try:
+        with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
+            archive.extractall(workspace, filter="data")
+    except (tarfile.TarError, EOFError, OSError) as error:
+        fail("unable to read the archive, so nothing was imported: {}".format(error))
+
+
+def replace(bucket, directory):
+    """Uploads a directory's files into a staging bucket, and only once they
+    are all there makes the bucket named hold exactly what it holds."""
+    staging = STAGING_PREFIX + os.urandom(6).hex()
+    aws("s3api", "create-bucket", "--bucket", staging, capture=True)
+    try:
+        try:
+            sync(directory, "s3://" + staging)
+        except subprocess.CalledProcessError:
+            fail("unable to upload the archive, so {} is left as it was".format(bucket))
+
+        if not bucket_exists(bucket):
+            aws("s3api", "create-bucket", "--bucket", bucket, capture=True)
+        sync("s3://" + staging, "s3://" + bucket, delete=True)
+    finally:
+        aws("s3", "rb", "--force", "s3://" + staging, check=False, capture=True)
+
+
+def import_():
+    wait_for_gateway()
+    database = os.environ["SEAWEEDFS_DATABASE"]
+
+    with tempfile.TemporaryDirectory() as workspace:
+        extract(workspace)
+
+        if every_database():
+            names = sorted(os.listdir(workspace))
+            for name in names:
+                if not os.path.isdir(os.path.join(workspace, name)):
+                    fail("the archive holds {} beside its buckets, so it is not an export of every bucket".format(name))
+            for name in names:
+                replace(name, os.path.join(workspace, name))
+        else:
+            if not bucket_exists(database):
+                fail("the service has no bucket {}".format(database))
+            replace(database, workspace)
+
+
+def reset():
+    wait_for_gateway()
+    database = os.environ["SEAWEEDFS_DATABASE"]
+    if not bucket_exists(database):
+        fail("the service has no bucket {}".format(database))
+    aws("s3", "rm", "s3://" + database, "--recursive", "--only-show-errors")
+
+
+ACTIONS = {"export": export, "import": import_, "reset": reset}
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ACTIONS:
+        print("usage: dokku-seaweedfs-data export|import|reset", file=sys.stderr)
+        sys.exit(2)
+
+    try:
+        ACTIONS[sys.argv[1]]()
+    except subprocess.CalledProcessError as error:
+        fail("aws {} failed{}".format(" ".join(error.cmd[3:5]), ": " + error.stderr.strip() if error.stderr else ""))
+
+
+if __name__ == "__main__":
+    main()

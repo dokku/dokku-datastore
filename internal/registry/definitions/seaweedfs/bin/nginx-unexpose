@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Takes the service's admin ui back out of nginx.
+#
+# Removing the file and reloading nginx both need root, so both happen in the
+# helper; there is nothing for this side to work out first.
+set -eo pipefail
+
+SERVICE="${SEAWEEDFS_SERVICE:?the service name is passed by the definition}"
+
+sudo /usr/local/bin/dokku-seaweedfs-nginx remove "$SERVICE"
+
+echo "The admin ui of $SERVICE is no longer exposed"

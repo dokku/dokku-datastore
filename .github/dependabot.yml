@@ -274,6 +274,11 @@ updates:
       interval: "daily"
 
   - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/seaweedfs"
+    schedule:
+      interval: "daily"
+
+  - package-ecosystem: "docker"
     directory: "/internal/registry/definitions/solr-7"
     schedule:
       interval: "daily"

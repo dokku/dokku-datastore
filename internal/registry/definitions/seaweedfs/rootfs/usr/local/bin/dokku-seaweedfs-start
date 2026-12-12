@@ -1,0 +1,69 @@
+#!/bin/sh
+# Starts seaweedfs once the service's settings are in place.
+#
+# The identity the service was created with and the admin ui's login are
+# written from the files the passwords are seeded into, rather than handed to
+# weed as arguments anyone on the host could read in the process list. The
+# admin ui is started beside the server, and the server is started through the
+# image's own entrypoint, which drops to the user the image runs weed as and
+# sets its fips mode, so that weed is the container's first process and takes
+# the hangup that reloads the identity.
+#
+# Each argument is a config option, a flag of `weed server`, passed after the
+# ones the service is started with so that it wins over them.
+#
+# The image has no bash, so this is plain sh.
+set -e
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+DATA="${DOKKU_SEAWEEDFS_DATA:-/data}"
+
+# the volumes are only handed to the user the image runs weed as when it does
+# not already own them, since doing so walks every file below them
+for directory in "$DATA" "$DATA/admin"; do
+  mkdir -p "$directory"
+  if [ "$(stat -c %u "$directory")" != "1000" ]; then
+    chown -R seaweed:seaweed "$directory"
+  fi
+done
+
+dokku-seaweedfs configure || fail "unable to write the settings the service starts with"
+
+# the admin ui, made again if it stops, as the user the image runs weed as. It
+# takes its login from the security file the server reads too, so it binds the
+# network only because it has a password, and keeps the port its workers
+# connect to on the loopback interface. The ports of the catalogs the server
+# does not run are hidden from it
+(
+  while :; do
+    /entrypoint.sh admin \
+      -master=127.0.0.1:9333 \
+      -port=23646 \
+      -port.legacy=0 \
+      -dataDir="$DATA/admin" \
+      -iceberg.port=0 \
+      -lance.port=0 || true
+    sleep 1
+  done
+) &
+
+# the master, volume server and filer take no credentials, so they listen on
+# the loopback interface alone, and only the s3 gateway binds the network. The
+# iceberg and lance catalogs the gateway would also serve are left off, and so
+# is the usage report
+exec /entrypoint.sh server \
+  -dir="$DATA" \
+  -master.dir="$DATA" \
+  -ip=127.0.0.1 \
+  -ip.bind=127.0.0.1 \
+  -s3 \
+  -s3.ip.bind=0.0.0.0 \
+  -s3.config=/etc/seaweedfs/s3.json \
+  -s3.port.iceberg=0 \
+  -s3.port.lance=0 \
+  -master.telemetry=false \
+  "$@"

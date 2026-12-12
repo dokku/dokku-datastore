@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Makes and removes the buckets and users a service holds.
+
+Runs beside the service, sharing its network, so the s3 gateway and the filer
+are on the loopback interface. Buckets are made and removed through s3 as the
+identity the service was created with, which may do anything.
+
+A user is an s3 identity kept as a file in the filer, under
+/etc/iam/identities, which the gateway reloads whenever one changes. Its access
+key is its name. It may read, write, list and tag the objects of every bucket
+the service holds, and set their acls, but not make or remove a bucket, so
+every bucket made is added to each user and every bucket removed is taken from
+them.
+
+Called as create-database, destroy-database, create-user, destroy-user or
+change-user, with the names, the keys and the new password in the
+environment.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+S3_ENDPOINT = "http://127.0.0.1:8333"
+FILER = "http://127.0.0.1:8888"
+IDENTITIES = "/etc/iam/identities"
+
+# what a user may do with the objects of each bucket the service holds
+BUCKET_ACTIONS = ["Read", "Write", "List", "Tagging", "ReadAcp", "WriteAcp"]
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
+def aws(*arguments, check=True, capture=False):
+    """Runs the aws cli against the gateway as the service's own identity, with
+    the keys in the environment rather than in its arguments."""
+    environment = dict(os.environ)
+    environment.update({
+        "AWS_ACCESS_KEY_ID": os.environ["SEAWEEDFS_ACCESS_KEY"],
+        "AWS_SECRET_ACCESS_KEY": os.environ["SEAWEEDFS_SECRET_KEY"],
+        "AWS_DEFAULT_REGION": "us-east-1",
+        "AWS_EC2_METADATA_DISABLED": "true",
+    })
+    return subprocess.run(
+        ["aws", "--endpoint-url", S3_ENDPOINT, *arguments],
+        env=environment,
+        check=check,
+        stdout=subprocess.PIPE if capture else sys.stderr,
+        stderr=subprocess.PIPE if capture else None,
+        text=True,
+    )
+
+
+def wait_for_gateway():
+    """The s3 port answers a few seconds before the filer behind it is ready,
+    and a request made then fails, so each command waits until buckets can be
+    listed."""
+    for _ in range(120):
+        result = aws("s3api", "list-buckets", "--cli-connect-timeout", "2", check=False, capture=True)
+        if result.returncode == 0:
+            return
+        time.sleep(1)
+    fail("the seaweedfs s3 gateway did not answer")
+
+
+def bucket_exists(bucket):
+    return aws("s3api", "head-bucket", "--bucket", bucket, check=False, capture=True).returncode == 0
+
+
+def filer_path(user):
+    return "{}/{}.json".format(IDENTITIES, urllib.parse.quote(user))
+
+
+def read_identity(user):
+    """The identity of a user, or None for one the filer does not hold."""
+    try:
+        with urllib.request.urlopen(FILER + filer_path(user)) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+
+
+def write_identity(identity):
+    """Writes an identity file whole, which the filer replaces in one step."""
+    boundary = "dokku-seaweedfs-{}".format(os.urandom(8).hex())
+    body = b"".join([
+        "--{}\r\n".format(boundary).encode(),
+        'Content-Disposition: form-data; name="file"; filename="{}.json"\r\n'.format(identity["name"]).encode(),
+        b"Content-Type: application/json\r\n\r\n",
+        json.dumps(identity).encode(),
+        "\r\n--{}--\r\n".format(boundary).encode(),
+    ])
+    request = urllib.request.Request(
+        FILER + IDENTITIES + "/",
+        data=body,
+        method="POST",
+        headers={"Content-Type": "multipart/form-data; boundary=" + boundary},
+    )
+    with urllib.request.urlopen(request) as response:
+        response.read()
+
+
+def delete_identity(user):
+    request = urllib.request.Request(FILER + filer_path(user), method="DELETE")
+    try:
+        with urllib.request.urlopen(request) as response:
+            response.read()
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+
+
+def grants(bucket):
+    return ["{}:{}".format(action, bucket) for action in BUCKET_ACTIONS]
+
+
+def made_users():
+    """The users each bucket is shared with, which are every user the service
+    holds but its own, whose identity is kept in a file of the gateway's rather
+    than the filer."""
+    own = os.environ["SEAWEEDFS_ACCESS_KEY"]
+    return [user for user in os.environ.get("SEAWEEDFS_USERS", "").split() if user != own]
+
+
+def update_grants(bucket, add):
+    for user in made_users():
+        identity = read_identity(user)
+        if identity is None:
+            fail("user {} has no identity in the filer, so it cannot be given access to {}".format(user, bucket))
+
+        actions = [action for action in identity.get("actions", []) if action not in grants(bucket)]
+        if add:
+            actions.extend(grants(bucket))
+        identity["actions"] = actions
+        write_identity(identity)
+
+
+def create_database():
+    bucket = os.environ["SEAWEEDFS_DATABASE"]
+    wait_for_gateway()
+
+    # a bucket already there is kept, which is what an account made again on
+    # data that already holds its bucket needs
+    if not bucket_exists(bucket):
+        aws("s3api", "create-bucket", "--bucket", bucket, capture=True)
+
+    update_grants(bucket, add=True)
+
+
+def destroy_database():
+    bucket = os.environ["SEAWEEDFS_DATABASE"]
+    wait_for_gateway()
+
+    update_grants(bucket, add=False)
+    if bucket_exists(bucket):
+        aws("s3", "rb", "--force", "s3://" + bucket, capture=True)
+
+
+def create_user():
+    user = os.environ["SEAWEEDFS_USER"]
+    wait_for_gateway()
+
+    actions = []
+    for bucket in os.environ.get("SEAWEEDFS_DATABASES", "").split():
+        actions.extend(grants(bucket))
+
+    write_identity({
+        "name": user,
+        "credentials": [{"access_key": user, "secret_key": os.environ["SEAWEEDFS_NEW_PASSWORD"]}],
+        "actions": actions,
+    })
+
+
+def destroy_user():
+    wait_for_gateway()
+    delete_identity(os.environ["SEAWEEDFS_USER"])
+
+
+def change_user():
+    user = os.environ["SEAWEEDFS_USER"]
+    wait_for_gateway()
+
+    identity = read_identity(user)
+    if identity is None:
+        fail("user {} has no identity in the filer".format(user))
+
+    identity["credentials"] = [{"access_key": user, "secret_key": os.environ["SEAWEEDFS_NEW_PASSWORD"]}]
+    write_identity(identity)
+
+
+ACTIONS = {
+    "create-database": create_database,
+    "destroy-database": destroy_database,
+    "create-user": create_user,
+    "destroy-user": destroy_user,
+    "change-user": change_user,
+}
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ACTIONS:
+        print("usage: dokku-seaweedfs-accounts {}".format("|".join(ACTIONS)), file=sys.stderr)
+        sys.exit(2)
+
+    try:
+        ACTIONS[sys.argv[1]]()
+    except subprocess.CalledProcessError as error:
+        fail("aws {} failed{}".format(" ".join(error.cmd[3:5]), ": " + error.stderr.strip() if error.stderr else ""))
+    except urllib.error.URLError as error:
+        fail("unable to reach the seaweedfs filer: {}".format(error))
+
+
+if __name__ == "__main__":
+    main()

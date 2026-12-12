@@ -156,6 +156,69 @@ func TestValidateNewDatabase(t *testing.T) {
 	}
 }
 
+// Seaweedfs's databases are s3 buckets, so a name is held to s3's rules for
+// one rather than to the identifier every other datastore takes, and a service
+// is given a bucket named after it that s3 accepts
+func TestValidateNewBucket(t *testing.T) {
+	seaweedfs := datastoreNamed(t, "seaweedfs")
+	withServiceRoot(t, seaweedfs, "Lolli_Pop")
+	t.Setenv("DOKKU_LIB_ROOT", DokkuLibRoot)
+
+	if err := WriteDatabaseName(WriteDatabaseNameInput{Datastore: seaweedfs, ServiceName: "Lolli_Pop"}); err != nil {
+		t.Fatalf("failed to write the database name: %s", err)
+	}
+
+	if actual := DatabaseName(seaweedfs, "Lolli_Pop"); actual != "lolli-pop" {
+		t.Fatalf("expected the service's bucket to be named lolli-pop, got %q", actual)
+	}
+
+	for _, database := range []string{"paint-shop", "stray_record"} {
+		if err := recordFile(Folders(seaweedfs, "Lolli_Pop").Databases, database, database); err != nil {
+			t.Fatalf("failed to record database %s: %s", database, err)
+		}
+	}
+
+	// a record s3 could not hold as a bucket is not handed to the datastore
+	if actual := Databases(seaweedfs, "Lolli_Pop"); !slices.Equal(actual, []string{"lolli-pop", "paint-shop"}) {
+		t.Errorf("expected the service's own bucket and the one made, got %v", actual)
+	}
+
+	tests := []struct {
+		name     string
+		database string
+		expected string
+	}{
+		{name: "an underscore", database: "paint_shop", expected: "invalid database name paint_shop, it may only contain lowercase letters, digits and '-'"},
+		{name: "too short", database: "ab", expected: "be 3 to 63 characters long"},
+		{name: "an uppercase letter", database: "Atelier", expected: "invalid database name"},
+		{name: "a trailing hyphen", database: "atelier-", expected: "invalid database name"},
+		{name: "the service's own", database: "lolli-pop", expected: "already has a database lolli-pop"},
+		{name: "one already made", database: "paint-shop", expected: "already has a database paint-shop"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := ValidateNewDatabase(seaweedfs, "Lolli_Pop", test.database)
+			if err == nil || !strings.Contains(err.Error(), test.expected) {
+				t.Errorf("expected an error containing %q, got %v", test.expected, err)
+			}
+		})
+	}
+
+	if err := ValidateNewDatabase(seaweedfs, "Lolli_Pop", "atelier-2"); err != nil {
+		t.Errorf("expected a new bucket to be accepted, got %s", err)
+	}
+
+	// users are s3 identities, which keep the names every other datastore's
+	// accounts have
+	if err := ValidateNewUser(seaweedfs, "Lolli_Pop", "paint-er"); err == nil {
+		t.Error("expected a user name with a hyphen to be refused")
+	}
+	if err := ValidateNewUser(seaweedfs, "Lolli_Pop", "anonymous"); err == nil || !strings.Contains(err.Error(), "keeps for itself") {
+		t.Errorf("expected the anonymous identity to be refused, got %v", err)
+	}
+}
+
 func TestValidateNewUser(t *testing.T) {
 	postgres := datastoreNamed(t, "postgres")
 	withAccountService(t, postgres, nil, map[string]string{"painter": "brush"})
