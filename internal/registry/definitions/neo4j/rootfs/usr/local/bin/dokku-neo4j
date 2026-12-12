@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Changes the password of the neo4j account, and dumps, loads and empties the
+# database a service holds.
+#
+# Called as change-password, export, import or reset. The community edition
+# only dumps and loads a database while the server is stopped, so export,
+# import and reset run in a container of their own with the service down, as
+# the user neo4j runs as. An export is written to stdout and an import read
+# from stdin, so everything diagnostic goes to stderr.
+#
+# NEO4J_PASSWORD, NEW_PASSWORD and DOKKU_NEO4J_DATA are read from the
+# environment the command is run with.
+set -eo pipefail
+
+# the one database the community edition holds beside its system database
+DATABASE="neo4j"
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+require() {
+  local name
+  for name in "$@"; do
+    [[ -n "${!name}" ]] || fail "$name is not set"
+  done
+}
+
+# a cypher string literal, quotes and backslashes escaped
+literal() {
+  local value="${1//\\/\\\\}"
+  printf "'%s'" "${value//\'/\\\'}"
+}
+
+# cypher-shell on the loopback interface, as the neo4j account with the
+# password in NEO4J_PASSWORD, which it reads from the environment, so neither
+# is an argument. Statements are read from stdin
+cypher() {
+  NEO4J_USERNAME=neo4j cypher-shell --address bolt://127.0.0.1:7687 --format plain "$@"
+}
+
+# the bolt port answers a moment before the server takes statements, so every
+# action against the running server waits for it first. The system database
+# takes administration commands alone, so it is asked who is logged in
+wait_for_server() {
+  local _
+  for _ in $(seq 1 120); do
+    cypher --database system <<<"SHOW CURRENT USER;" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  fail "the neo4j server did not answer on its bolt port"
+}
+
+# the password is kept in the system database, which only a running server
+# changes. The new one reaches neo4j on stdin rather than as an argument
+change_password() {
+  require NEO4J_PASSWORD NEW_PASSWORD
+  wait_for_server
+  cypher --database system <<<"ALTER USER neo4j SET PASSWORD $(literal "$NEW_PASSWORD") CHANGE NOT REQUIRED;" >/dev/null
+}
+
+# neo4j-admin reads where the data is from the configuration file, which only
+# the image's entrypoint writes the service's settings into, so it is told in a
+# file of its own
+admin_config() {
+  local config
+  config="$(mktemp)"
+  printf 'server.directories.data=%s\n' "$DOKKU_NEO4J_DATA" >"$config"
+  echo "$config"
+}
+
+export_database() {
+  local config
+  require DOKKU_NEO4J_DATA
+  config="$(admin_config)"
+  trap 'rm -f "$config"' EXIT
+  neo4j-admin database dump --additional-config="$config" --to-stdout "$DATABASE"
+}
+
+# a load that fails leaves nothing of the database behind, so the store and its
+# transaction logs are moved aside first, and put back if the dump cannot be
+# loaded. A store left aside by an import that never finished is refused rather
+# than replaced, since it may be the only copy of the data
+import_database() {
+  local config aside status=0
+  require DOKKU_NEO4J_DATA
+  aside="$DOKKU_NEO4J_DATA/dokku-import-previous"
+  [[ ! -e "$aside" ]] ||
+    fail "an import that never finished left the data it replaced in $aside, which has to be moved back into databases/$DATABASE and transactions/$DATABASE or removed first"
+
+  config="$(admin_config)"
+  trap 'rm -f "$config"' EXIT
+
+  mkdir -p "$aside"
+  [[ ! -e "$DOKKU_NEO4J_DATA/databases/$DATABASE" ]] || mv "$DOKKU_NEO4J_DATA/databases/$DATABASE" "$aside/databases"
+  [[ ! -e "$DOKKU_NEO4J_DATA/transactions/$DATABASE" ]] || mv "$DOKKU_NEO4J_DATA/transactions/$DATABASE" "$aside/transactions"
+
+  neo4j-admin database load --additional-config="$config" --from-stdin --overwrite-destination=true "$DATABASE" >&2 || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    rm -rf "${DOKKU_NEO4J_DATA:?}/databases/$DATABASE" "${DOKKU_NEO4J_DATA:?}/transactions/$DATABASE"
+    [[ ! -e "$aside/databases" ]] || mv "$aside/databases" "$DOKKU_NEO4J_DATA/databases/$DATABASE"
+    [[ ! -e "$aside/transactions" ]] || mv "$aside/transactions" "$DOKKU_NEO4J_DATA/transactions/$DATABASE"
+    rmdir "$aside"
+    fail "unable to load the dump, so the database is left as it was"
+  fi
+
+  rm -rf "$aside"
+}
+
+# the store and its transaction logs, which neo4j makes again empty as it
+# starts. The system database, which holds the accounts, is left alone
+reset_database() {
+  require DOKKU_NEO4J_DATA
+  rm -rf "${DOKKU_NEO4J_DATA:?}/databases/$DATABASE" "${DOKKU_NEO4J_DATA:?}/transactions/$DATABASE"
+}
+
+main() {
+  local action="${1:-}"
+  shift || true
+
+  case "$action" in
+  change-password) change_password ;;
+  export) export_database ;;
+  import) import_database ;;
+  reset) reset_database ;;
+  *)
+    echo "usage: dokku-neo4j change-password|export|import|reset" >&2
+    exit 2
+    ;;
+  esac
+}
+
+main "$@"

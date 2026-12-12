@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Every postgres, rabbitmq, artemis, cassandra and gel service encrypts the connections its clients ask
+# Every postgres, rabbitmq, artemis, cassandra, gel and neo4j service encrypts the connections its clients ask
 # it to, with a certificate made when the service was created. These check that
 # a client can insist on it, can verify the server with the certificate the
 # plugin prints, and can swap in a certificate of its own the way the readme
@@ -45,7 +45,7 @@ verified() {
     assert_success
     assert_output "t"
     ;;
-  rabbitmq | artemis | cassandra | gel)
+  rabbitmq | artemis | cassandra | gel | neo4j)
     local port
     for port in $(tls_ports); do
       run --separate-stderr tls_handshake "$port"
@@ -64,6 +64,7 @@ tls_ports() {
   artemis) echo 61617 8443 ;;
   cassandra) echo 9042 ;;
   gel) echo 5656 ;;
+  neo4j) echo 7687 ;;
   esac
 }
 
@@ -162,7 +163,7 @@ openssl_image() {
     run --separate-stderr ssl_of "sslmode=verify-full sslrootcert=/tmp/trusted.crt"
     assert_failure
     ;;
-  rabbitmq | artemis | cassandra | gel)
+  rabbitmq | artemis | cassandra | gel | neo4j)
     # and a certificate that is not the server's is refused, so the handshake
     # above verified something. It is made where the definition makes its own,
     # since not every image ships openssl

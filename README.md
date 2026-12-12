@@ -577,6 +577,34 @@ dokku gel:import lollipop < data.dump
 
 With `--all-databases`, an export is a tar holding a dump of each branch, named after it. Gel's own dump of every branch carries the roles along with their password hashes, which belong to the service rather than to its data, and restoring it would give `admin` the password of the service it came from, so the branches are dumped one by one instead and the roles are left out. An import restores every branch in the archive before replacing any, so an archive with a dump that cannot be restored replaces nothing, and the branches the archive does not hold are left alone.
 
+## Neo4j
+
+Neo4j is a graph database, run from the community edition of `neo4j`, since the enterprise edition needs a license. Its releases are numbered by the year and month, and each reads the store the one before it left, so there is one `neo4j` definition rather than one for each release. A service serves bolt on port 7687 and its http api and browser on 7474. A linked app is given a `bolt://` url with the `neo4j` account's credentials in `NEO4J_URL`. Most neo4j drivers take the user and password apart from the url, so an app takes them out of it. The url is a `bolt://` one rather than a `neo4j://` one, since a driver handed the latter asks the server where to connect, and a server on its own answers with an address the app cannot reach.
+
+```shell
+dokku neo4j:create lollipop
+dokku neo4j:link lollipop playground
+```
+
+The community edition holds a single database, which a driver lands on without naming it, and has no roles, so every account it has is an administrator. `neo4j` is the only account a service has, and there are no databases or users to make.
+
+The image sets the password of `neo4j` each time it starts, from `NEO4J_AUTH` in the container's environment or the file `NEO4J_AUTH_PATH` names, as an argument anyone on the host could read in the process list. Neither is given to it. The service password is instead read from a file only its owner can read, and set before neo4j first starts, the only time neo4j reads it. From then on it is kept by neo4j, so changing it with `set` tells neo4j while it runs, with no restart.
+
+Every service is created with a self-signed certificate, and serves tls on the bolt port to a client that asks for it, with plain connections still taken, so a linked app keeps the url it was given. `certificate` prints the certificate, and one of your own is written over `certs/server.crt` and `certs/server.key` as root and served once the service is restarted.
+
+The community edition only dumps and loads a database while the server is stopped, so the service is stopped while an export, an import or a reset runs, and started again after. An export is the dump `neo4j-admin database dump` makes of the database, its data, indexes and constraints. The accounts are kept in the system database, which is not exported. A load that fails leaves nothing of the database behind, so an import moves the store aside first, and puts it back if the dump cannot be loaded. A reset removes the store, which neo4j makes again empty as the service starts, and keeps the accounts. The dump is made of one database, so the flag that asks for every database is refused.
+
+```shell
+dokku neo4j:export lollipop > data.dump
+dokku neo4j:import lollipop < data.dump
+```
+
+Config options are neo4j settings, each given as `setting=value`, and win over the ones the service is started with. The service memory is the heap, in megabytes, and neo4j sizes its memory itself without one. Neo4j sends usage data to neo4j and broadcasts itself to fleet manager on every network it is on unless told not to, so a service is started with both turned off, and `dbms.usage_report.enabled=true` or `server.fleet_discovery.enabled=true` turns either back on. `connect` runs `cypher-shell`, which reads all of its input before it runs anything when it is not given a terminal.
+
+```shell
+dokku neo4j:create lollipop --config-options "server.memory.pagecache.size=512m"
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -716,7 +744,7 @@ dokku redis:set --allow-restart lollipop memory 512
 
 ## Datastore memory
 
-The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch, opensearch, kafka, artemis and cassandra heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
+The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch, opensearch, kafka, artemis, cassandra and neo4j heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
 
 ```shell
 dokku-datastore create memcached lollipop --service-memory 256
@@ -724,11 +752,11 @@ dokku-datastore create memcached lollipop --service-memory 256
 # redis and valkey take the new maxmemory while they run, with no restart
 dokku redis:set lollipop service-memory 512
 
-# memcached, elasticsearch, opensearch, kafka, artemis and cassandra read it when they start, so the container is built again
+# memcached, elasticsearch, opensearch, kafka, artemis, cassandra and neo4j read it when they start, so the container is built again
 dokku memcached:set --allow-restart lollipop service-memory 512
 ```
 
-A memcached service is created with 64 megabytes, which is kept for every container the service is given afterwards, and its container is left without a memory limit unless `--memory` is passed. A memcached service created before there was a service memory sizes its cache by its memory limit, or at 64 megabytes without one, until it is given one. Redis, valkey, elasticsearch and opensearch services are created without one, and keep their own behaviour until they are given one: redis and valkey take whatever their `redis.conf` or `valkey.conf` says, and elasticsearch and opensearch size their heap from the memory limit, or hold it to 512 megabytes without one.
+A memcached service is created with 64 megabytes, which is kept for every container the service is given afterwards, and its container is left without a memory limit unless `--memory` is passed. A memcached service created before there was a service memory sizes its cache by its memory limit, or at 64 megabytes without one, until it is given one. Redis, valkey, elasticsearch and opensearch services are created without one, and keep their own behaviour until they are given one: redis and valkey take whatever their `redis.conf` or `valkey.conf` says, and elasticsearch and opensearch size their heap from the memory limit, or hold it to 512 megabytes without one. Neo4j services are created without one too, and neo4j sizes its heap and page cache itself until it is given one.
 
 When the memory limit is set too, keep the service memory below it, since a datastore that grows past the limit has its container killed. For redis and valkey, the service memory is passed after the config file and so wins over a `maxmemory` line in it, and clearing it on a running service goes back to that line, or to no limit without one. A `--maxmemory` in the config options is passed after the service memory and wins over it whenever the container starts, so set one or the other.
 
@@ -868,7 +896,7 @@ They may be given at `create`, `clone` and `upgrade` as well, with `--volume-tar
 dokku-datastore create redis lollipop --volume-target data=/srv/redis
 ```
 
-Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, etcd's data, documentdb's cluster, gel's data, the certificates postgres and gel serve and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
+Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, etcd's data, documentdb's cluster, gel's data, neo4j's data and logs, the certificates postgres, gel and neo4j serve and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
 
 Some targets are refused before anything is written:
 
@@ -945,7 +973,7 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, documentdb, gel, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, and opensearch, kafka, qdrant, elasticmq and etcd have no databases, so they refuse the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, documentdb, gel, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, neo4j holds a single one, and opensearch, kafka, qdrant, elasticmq and etcd have no databases, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
@@ -1026,6 +1054,7 @@ How the data is deleted is up to each datastore:
 - mongo drops the database. The service account is kept, since mongo stores accounts apart from the database they belong to.
 - documentdb drops the database. Every account is kept, since they belong to the server rather than to a database.
 - gel empties the branch of its schema and its data. Every account is kept, since they belong to the server rather than to a branch.
+- neo4j removes the store of its database with the service stopped, and makes it again empty as the service starts, without the indexes and constraints it had. Every account is kept, since they belong to the system database.
 - redis, valkey and memcached flush every key.
 - clickhouse drops the database and creates it again as it was declared.
 - omnisci drops every view and table in the database.
@@ -1070,7 +1099,7 @@ dokku mysql:set lollipop import-args -- "--max-allowed-packet=1G"
 dokku mysql:set lollipop export-args
 ```
 
-A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres, mongo and documentdb do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant, elasticmq, etcd and gel dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
+A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres, mongo and documentdb do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant, elasticmq, etcd, gel and neo4j dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
 
 ## Clickhouse export and import
 
@@ -1337,7 +1366,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra, etcd, documentdb and gel change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra, etcd, documentdb, gel and neo4j change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 
