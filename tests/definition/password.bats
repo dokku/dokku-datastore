@@ -28,14 +28,15 @@ teardown_file() {
   datastore_teardown_file "$SERVICE"
 }
 
-# whether changing a password stops the service: one read as the container is
-# made, or written into a file the datastore only reads as it starts
+# whether changing a secret, the password unless another is named, stops the
+# service: one read as the container is made, or written into a file the
+# datastore only reads as it starts
 secret_restarts_service() {
-  awk '
+  awk -v secret="${1:-password}:" '
     /^  secrets:/ { secrets = 1; next }
     secrets && /^  [^ ]/ { secrets = 0 }
-    secrets && /^    [a-z_]+:/ { password = ($1 == "password:") }
-    secrets && password && (/rebuild: true/ || /mode: offline/) { found = 1 }
+    secrets && /^    [a-z_]+:/ { named = ($1 == secret) }
+    secrets && named && (/rebuild: true/ || /mode: offline/) { found = 1 }
     END { exit !found }
   ' "$DEFINITION_ROOT/docker-compose.yml"
 }
@@ -238,7 +239,7 @@ assert_secret_changes() {
   before="$(cat "$(secret_file "$secret")")"
   logs_in "$secret" "$before" || fail "expected the $secret the service was created with to log in"
 
-  secret_restarts_service && flags+=(--allow-restart)
+  secret_restarts_service "$secret" && flags+=(--allow-restart)
   run --separate-stderr "$BIN" set "${flags[@]}" "$PLUGIN" "$SERVICE" "$key" "$value"
   assert_success
   refute_output --partial "$value"
