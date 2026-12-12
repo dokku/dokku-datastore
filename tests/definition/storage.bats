@@ -72,6 +72,11 @@ not_data() {
   # it is given none
   /home/documentdb/gateway/documentdb_toast_compression.conf | /home/documentdb/.psqlrc) return 0 ;;
   /home/documentdb/.local/state/documentdb-gateway/tls/*) return 0 ;;
+  # neo4j's install, which its entrypoint hands to the user it runs neo4j as
+  # and takes every other user's permissions away from each time it starts,
+  # along with the conf it writes again from the environment. The data and
+  # logs are kept on binds of their own
+  /var/lib/neo4j/*) return 0 ;;
   esac
   return 1
 }

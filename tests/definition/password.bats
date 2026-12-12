@@ -154,6 +154,10 @@ logs_in() {
   etcd:password)
     docker container exec --env "ETCDCTL_USER=root:$password" "$container" etcdctl get dokku >/dev/null
     ;;
+  neo4j:password)
+    docker container exec --env NEO4J_USERNAME=neo4j --env "NEO4J_PASSWORD=$password" "$container" \
+      cypher-shell --address bolt://127.0.0.1:7687 "RETURN 1;" >/dev/null
+    ;;
   # the port answers before the server is ready, and a request made then is
   # refused whatever key it carries, so it waits for the server first
   typesense:password)

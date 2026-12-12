@@ -628,6 +628,118 @@ func TestGelDataCommandsAreHandedNoPassword(t *testing.T) {
 	}
 }
 
+// Neo4j's image hands the password it reads from NEO4J_AUTH or the file
+// NEO4J_AUTH_PATH names to neo4j-admin as an argument each time it starts, so
+// the container is handed neither, and the start script reads the password
+// from a file only it can read, the first time the service starts.
+func TestNeo4jIsNeverHandedItsPasswordInTheEnvironment(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	neo4j, ok := loaded.Definition("neo4j")
+	if !ok {
+		t.Fatal("expected a neo4j definition")
+	}
+
+	for name, value := range neo4j.Service.Environment {
+		if strings.Contains(value, ".Secret") {
+			t.Errorf("%s hands the container a secret, which anyone able to inspect it could read", name)
+		}
+		if strings.HasPrefix(name, "NEO4J_AUTH") {
+			t.Errorf("%s has the image set the password as an argument each time it starts", name)
+		}
+	}
+
+	if !slices.Equal(neo4j.Service.Command, []string{"dokku-neo4j-start"}) {
+		t.Errorf("expected the start script to set the password, got %v", neo4j.Service.Command)
+	}
+	if neo4j.Service.Entrypoint == nil || *neo4j.Service.Entrypoint != "" {
+		t.Error("expected the image's entrypoint to be cleared, or it would run the start script in place of neo4j")
+	}
+
+	var auth *definition.ServiceConfig
+	for i := range neo4j.Service.Configs {
+		if neo4j.Service.Configs[i].Source == "auth" {
+			auth = &neo4j.Service.Configs[i]
+		}
+	}
+	if auth == nil {
+		t.Fatal("expected the password to be seeded into a file")
+	}
+	if auth.Mode != "0600" || !auth.Rewrite {
+		t.Errorf("expected the password file to be readable by its owner alone and written each time, got mode %q rewrite %t", auth.Mode, auth.Rewrite)
+	}
+	if neo4j.Service.Environment["DOKKU_NEO4J_AUTH"] != "{{ .Target.config }}/auth" {
+		t.Errorf("expected the start script to read the password from the config volume, got %q", neo4j.Service.Environment["DOKKU_NEO4J_AUTH"])
+	}
+}
+
+// A driver handed a neo4j:// url asks the server where to connect, and a server
+// on its own answers with an address a linked app cannot reach, so the url is a
+// bolt:// one.
+func TestNeo4jURLConnectsDirectly(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	neo4j, ok := loaded.Definition("neo4j")
+	if !ok {
+		t.Fatal("expected a neo4j definition")
+	}
+
+	if neo4j.Dokku.Scheme != "bolt" {
+		t.Errorf("expected the bolt scheme, got %q", neo4j.Dokku.Scheme)
+	}
+	if !strings.HasPrefix(neo4j.Dokku.DSN, "{{ .Scheme }}://neo4j:") {
+		t.Errorf("expected the dsn to name the neo4j account, got %q", neo4j.Dokku.DSN)
+	}
+}
+
+// The community edition only dumps and loads a database while the server is
+// stopped, so export, import and reset run with the service down, as the user
+// neo4j runs as and with the image's entrypoint cleared, which writes to
+// stdout and would spoil a dump. It holds a single database, so there is no
+// dump of every database to declare.
+func TestNeo4jDataCommandsRunOffline(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	neo4j, ok := loaded.Definition("neo4j")
+	if !ok {
+		t.Fatal("expected a neo4j definition")
+	}
+
+	for _, name := range []string{"export", "import", "reset"} {
+		command, declared := neo4j.Dokku.Commands[name]
+		if !declared {
+			t.Errorf("expected neo4j to declare %s", name)
+			continue
+		}
+
+		if command.Mode != definition.ModeOffline {
+			t.Errorf("%s runs in mode %q rather than with the service down", name, command.Mode)
+		}
+		if command.User != "7474" {
+			t.Errorf("%s runs as %q rather than as the user neo4j runs as", name, command.User)
+		}
+		if command.Entrypoint == nil || *command.Entrypoint != "" {
+			t.Errorf("%s keeps the image's entrypoint", name)
+		}
+		if command.AllDatabases != nil {
+			t.Errorf("%s declares every database, but the community edition holds one", name)
+		}
+	}
+
+	if neo4j.Dokku.Databases != nil || neo4j.Dokku.Users != nil {
+		t.Error("expected neo4j to declare no databases or users, since the community edition holds one database and every account it has is an administrator")
+	}
+}
+
 func TestEtcdSidecarImageIsOnePluginShips(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3210,6 +3322,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"mongo":                     {"config", "data", "configdb", "initdb"},
 		"mysql":                     {"config", "data"},
 		"nats":                      {"config"},
+		"neo4j":                     {"data", "logs", "config", "certs"},
 		"omnisci":                   {"data"},
 		"opensearch-2":              {"config", "data", "snapshots"},
 		"opensearch-3":              {"config", "data", "snapshots"},

@@ -657,6 +657,12 @@ skip_unless_log_is_capped() {
     assert_success
     assert_output --partial -- "-Xms512M -Xmx512M"
     ;;
+  neo4j)
+    run container_inspect "$(service_container)" '{{ range .Config.Env }}{{ println . }}{{ end }}'
+    assert_success
+    assert_line "NEO4J_server_memory_heap_initial__size=512m"
+    assert_line "NEO4J_server_memory_heap_max__size=512m"
+    ;;
   *)
     fail "nothing says where $PLUGIN's service memory reaches its container"
     ;;
