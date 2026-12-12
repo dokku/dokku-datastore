@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Starts neo4j through the image's own entrypoint, once the service's settings
+# are in place.
+#
+# The image sets the password of the neo4j account from NEO4J_AUTH or the file
+# NEO4J_AUTH_PATH names each time it starts, as an argument anyone on the host
+# can read in the process list. Neither is set here. The password is instead
+# read from the file DOKKU_NEO4J_AUTH names and set the first time the service
+# starts, before neo4j has made its system database, which is the only time
+# neo4j reads it. From then on it is kept in the system database, and changed
+# there.
+#
+# Each argument is a config option, a neo4j setting given as setting=value,
+# which is handed to the image the way it reads settings from the environment,
+# so that it wins over the ones the service is started with.
+set -eo pipefail
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+# the name the image reads a setting from: a dot becomes an underscore, and an
+# underscore is doubled
+setting_variable() {
+  local name="${1//_/__}"
+  echo "NEO4J_${name//./_}"
+}
+
+for option in "$@"; do
+  [[ "$option" =~ ^([a-z][a-z0-9_]*(\.[a-z0-9_]+)+)=(.*)$ ]] ||
+    fail "the config option '$option' is not a neo4j setting given as setting=value"
+  export "$(setting_variable "${BASH_REMATCH[1]}")=${BASH_REMATCH[3]}"
+done
+
+unset NEO4J_AUTH NEO4J_AUTH_PATH NEO4J_AUTH_FILE
+
+DATA="${NEO4J_server_directories_data:-/data}"
+LOGS="${NEO4J_server_directories_logs:-/logs}"
+
+# the image only hands /data and /logs to neo4j, so a volume moved elsewhere is
+# handed over here, and only when neo4j cannot already write it, since doing so
+# walks every file below it
+for directory in "$DATA" "$LOGS"; do
+  mkdir -p "$directory"
+  if [[ "$(stat -c %u "$directory")" != "7474" ]]; then
+    chown -R neo4j:neo4j "$directory"
+  fi
+done
+
+# neo4j-admin reads its settings from the configuration file, which the image
+# only writes the settings in the environment into once this hands over, so it
+# is told where the data is in a file of its own
+if [[ ! -d "$DATA/databases/system" ]]; then
+  [[ -s "${DOKKU_NEO4J_AUTH:-}" ]] || fail "the password file ${DOKKU_NEO4J_AUTH:-} is missing or empty"
+  mkdir -p "$DATA/dbms"
+  chown neo4j:neo4j "$DATA/dbms"
+  config="$(mktemp)"
+  printf 'server.directories.data=%s\n' "$DATA" >"$config"
+  chown neo4j:neo4j "$config"
+  su-exec neo4j:neo4j neo4j-admin dbms set-initial-password --additional-config="$config" "$(cat "$DOKKU_NEO4J_AUTH")" >&2 ||
+    fail "unable to set the password of the neo4j account"
+  rm -f "$config"
+fi
+
+exec tini -g -- /startup/docker-entrypoint.sh neo4j

@@ -51,6 +51,7 @@ func TestAccountFlagsAreDocumentedWhereTheyAreTaken(t *testing.T) {
 		"qdrant":     {},
 		"etcd":       {},
 		"elasticmq":  {},
+		"neo4j":      {},
 	}
 
 	for name, expected := range tests {

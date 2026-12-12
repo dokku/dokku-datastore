@@ -28,6 +28,10 @@ gel)
   STATEMENT="select 'streamed';"
   EXPECTED="streamed"
   ;;
+neo4j)
+  STATEMENT="RETURN 'streamed';"
+  EXPECTED="streamed"
+  ;;
 memcached)
   STATEMENT="version"
   EXPECTED="VERSION"
@@ -95,8 +99,8 @@ answers_while_stdin_is_open() {
 
 @test "($DEFINITION) connect answers a statement before stdin is closed" {
   skip_unless_statement
-  if [[ "$PLUGIN" == "clickhouse" ]]; then
-    skip "clickhouse client reads all of stdin before it runs anything"
+  if [[ "$PLUGIN" == "clickhouse" || "$PLUGIN" == "neo4j" ]]; then
+    skip "$PLUGIN's client reads all of stdin before it runs anything"
   fi
 
   run answers_while_stdin_is_open

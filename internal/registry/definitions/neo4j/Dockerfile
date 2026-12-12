@@ -1,0 +1,1 @@
+FROM neo4j:2026.11.0-community

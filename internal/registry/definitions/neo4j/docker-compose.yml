@@ -1,0 +1,248 @@
+---
+# neo4j community, the graph database. Its releases are numbered by the year and
+# month, and each reads the store the one before it left behind, so there is one
+# definition rather than one for each release. The enterprise edition needs a
+# license, so the community image is the one a service runs
+services:
+  neo4j:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # the start script sets the password of the neo4j account the first time
+    # the service starts, and turns config options into settings, before it
+    # hands over to the image's own entrypoint, which it runs as the image does.
+    # The image's entrypoint is cleared, since it would only take the script as
+    # a command to run in place of neo4j
+    entrypoint: ""
+    command: ["dokku-neo4j-start"]
+
+    environment:
+      # where each volume is mounted, so that each follows a moved one. The
+      # image only looks after the ownership of /data and /logs, so the start
+      # script hands the directories to neo4j wherever they are
+      NEO4J_server_directories_data: "{{ .Target.data }}"
+      NEO4J_server_directories_logs: "{{ .Target.logs }}"
+
+      # the password is read from a file rather than handed over in the
+      # environment, where anyone able to inspect the container could read it
+      DOKKU_NEO4J_AUTH: "{{ .Target.config }}/auth"
+
+      # bolt is encrypted for a client that asks for it, with the certificate
+      # made when the service was created, and left plain for one that does
+      # not, so a linked app keeps the url it was given
+      NEO4J_server_bolt_tls__level: OPTIONAL
+      NEO4J_dbms_ssl_policy_bolt_enabled: "true"
+      NEO4J_dbms_ssl_policy_bolt_base__directory: "{{ .Target.certs }}"
+      NEO4J_dbms_ssl_policy_bolt_private__key: server.key
+      NEO4J_dbms_ssl_policy_bolt_public__certificate: server.crt
+      NEO4J_dbms_ssl_policy_bolt_client__auth: NONE
+
+      # neo4j sends usage data to neo4j and broadcasts itself to fleet manager
+      # on every network it is on unless told not to. A config option turns
+      # either back on
+      NEO4J_dbms_usage__report_enabled: "false"
+      NEO4J_server_fleet__discovery_enabled: "false"
+
+      # the heap is the service memory when the service has one. The image
+      # leaves a setting with no value out, so without one neo4j sizes its
+      # memory itself
+      NEO4J_server_memory_heap_initial__size: "{{ if .ServiceMemory }}{{ .ServiceMemory }}m{{ end }}"
+      NEO4J_server_memory_heap_max__size: "{{ if .ServiceMemory }}{{ .ServiceMemory }}m{{ end }}"
+
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /data
+      # the image declares its logs a volume, which would otherwise be left
+      # behind each time the container is made again
+      - type: bind
+        source: "{{ .HostRoot }}/logs"
+        target: /logs
+      # the file the password is read from the first time the service starts
+      - type: bind
+        source: "{{ .HostRoot }}/config"
+        target: /etc/dokku-neo4j
+      - type: bind
+        source: "{{ .HostRoot }}/certs"
+        target: /certs
+
+    # written each time the container is made, so that a changed password
+    # reaches it, and readable by its owner alone. The start script reads it as
+    # root
+    configs:
+      - source: auth
+        target: /etc/dokku-neo4j/auth
+        mode: "0600"
+        rewrite: true
+
+    # bolt, which a linked app and every driver speak, and the http api and
+    # browser
+    ports:
+      - name: native
+        target: 7687
+        primary: true
+      - name: http
+        target: 7474
+
+configs:
+  auth:
+    content: "{{ .Secret.password }}"
+
+x-dokku:
+  plugin: neo4j
+  title: Neo4j
+
+  # bolt rather than neo4j: a driver handed a neo4j url asks the server where
+  # to connect, and a server on its own answers with an address the app cannot
+  # reach
+  scheme: bolt
+  alias: NEO4J
+  alt_alias: DOKKU_NEO4J
+
+  # neo4j's own account, the only one a service has. Community has a single
+  # database, which a driver lands on without naming it
+  dsn: "{{ .Scheme }}://neo4j:{{ .Secret.password }}@{{ .Host }}:{{ .Port.native }}"
+
+  wait: native
+
+  # a jvm, which makes its system database and the default one the first time
+  # it starts
+  wait_timeout: 120
+
+  # the heap is fixed when the jvm starts, so there is no change to declare and
+  # a new size waits for the container to be made again
+  service_memory: {}
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 32
+      env: SERVICE_PASSWORD
+
+      # kept by neo4j in its system database, so it is told the new one while
+      # it runs
+      change:
+        exec: ["dokku-neo4j", "change-password"]
+        env:
+          NEO4J_PASSWORD: "{{ .Secret.password }}"
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    # the certificate, made before the service runs rather than after. It is
+    # left alone once it exists, so a service keeps the identity it was created
+    # with rather than being given a new one each time its container is remade.
+    # The files are handed to the user the image runs neo4j as, which reads the
+    # key, and the directory stays with dokku, so destroy can remove what is
+    # inside it
+    pre_create:
+      user: "0"
+      entrypoint: ""
+      volumes:
+        - type: bind
+          source: "{{ .HostRoot }}/certs"
+          target: /certs
+      exec:
+        - sh
+        - -c
+        - >-
+          test -f /certs/server.key ||
+          (openssl req -new -newkey rsa:4096 -x509 -days 365000 -nodes
+          -subj "/CN=Neo4j Server" -addext basicConstraints=critical,CA:FALSE -addext extendedKeyUsage=serverAuth
+          -out /certs/server.crt -keyout /certs/server.key >/dev/null 2>&1);
+          chown 7474:7474 /certs/server.key /certs/server.crt &&
+          chmod 600 /certs/server.key && chmod 644 /certs/server.crt
+
+  # the certificate the server was started with, so that a client off the host
+  # can verify it is talking to this service. Read from the running container
+  # rather than the host, which keeps it following a moved certs volume
+  custom_commands:
+    certificate:
+      description: print the certificate the {{.Title}} service encrypts connections with
+      documentation: |
+        print the certificate the {{.Title}} service encrypts connections with
+        > NOTE: the service must be running
+        dokku {{.Command "certificate"}} lollipop
+        save it to verify the server from a client off the host
+        dokku {{.Command "certificate"}} lollipop > server.crt
+      exec: ["cat", "{{ .Target.certs }}/server.crt"]
+
+  commands:
+    # cypher-shell over the loopback interface, with the account read from the
+    # environment rather than from arguments
+    connect:
+      exec: ["cypher-shell", "--address", "bolt://127.0.0.1:7687"]
+      env:
+        NEO4J_USERNAME: neo4j
+        NEO4J_PASSWORD: "{{ .Secret.password }}"
+
+    # community only dumps and loads a database while the server is stopped, so
+    # each runs with the service down, as the user neo4j runs as, and with the
+    # entrypoint cleared, since the image's writes to stdout and would spoil
+    # the dump
+    export:
+      mode: offline
+      user: "7474"
+      entrypoint: ""
+      exec: ["dokku-neo4j", "export"]
+      env:
+        DOKKU_NEO4J_DATA: "{{ .Target.data }}"
+
+    # the store is moved aside before the dump is loaded, since a load that
+    # fails leaves nothing of the database behind, and put back if it does
+    import:
+      mode: offline
+      user: "7474"
+      entrypoint: ""
+      stdin: true
+      exec: ["dokku-neo4j", "import"]
+      env:
+        DOKKU_NEO4J_DATA: "{{ .Target.data }}"
+
+    # community cannot drop its database, so its store is removed with the
+    # service down, and neo4j makes it again empty as the service starts. The
+    # accounts are kept in the system database, which is left alone
+    reset:
+      mode: offline
+      user: "7474"
+      entrypoint: ""
+      exec: ["dokku-neo4j", "reset"]
+      env:
+        DOKKU_NEO4J_DATA: "{{ .Target.data }}"
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Connecting a client
+      body: |
+        a linked app is given a 'bolt://' url naming the 'neo4j' account, which is the only one a service has.
+        most {{.Title}} drivers take the user and password apart from the url, so an app takes them out of it.
+        the community edition holds a single database, which a driver lands on without naming it.
+
+    - title: Encrypting connections with TLS
+      body: |
+        every {{.Title}} service is created with a self-signed certificate, and serves tls on the bolt port for a client that asks for it.
+        plain connections are still taken, so a linked app keeps the url it was given.
+        a 'bolt+ssc://' url encrypts the connection without checking the certificate.
+        to also check that the client is talking to this service, save its certificate and have the client verify the server with it.
+        the certificate names no host, so the client verifies it against the certificate rather than against the hostname it connects to:
+        dokku {{.Command "certificate"}} lollipop > server.crt
+        to use a certificate of your own, write it and its key over the ones the service was created with as root, and restart the service.
+        writing over the files rather than replacing them keeps the owner and mode the server needs to read its key:
+            sudo sh -c 'cat server.crt > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.crt'
+            sudo sh -c 'cat server.key > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.key'
+        dokku {{.Command "restart"}} lollipop
+
+    - title: Configuring the server
+      body: |
+        config options are {{.Title}} settings, each given as 'setting=value', and win over the ones the service is started with:
+        dokku {{.Command "create"}} lollipop --config-options "server.memory.pagecache.size=512m"
+        the service memory sets the heap, in megabytes, and {{.Title}} sizes its memory itself without one.
+        usage reporting and fleet discovery are turned off, and 'dbms.usage_report.enabled=true' or 'server.fleet_discovery.enabled=true' turns either back on.
+
+    - title: What an export holds
+      body: |
+        an export is the dump 'neo4j-admin database dump' makes of the database, its data, indexes and constraints.
+        the community edition only dumps and loads a database while the server is stopped, so the service is stopped while an export, an import or a reset runs, and started again after.
+        the accounts are not exported, since they are kept in the system database rather than in the one an app uses.
+        an import replaces the database, and the data it had is put back if the dump cannot be loaded.
+        dokku {{.Command "export"}} lollipop > data.dump
+        dokku {{.Command "import"}} lollipop < data.dump
