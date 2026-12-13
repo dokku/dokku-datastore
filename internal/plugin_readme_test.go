@@ -410,6 +410,44 @@ func TestReadmeReservedNames(t *testing.T) {
 	}
 }
 
+// The section is only written for a datastore whose image runs under a license
+// that creating a service accepts, and names it, links to it and says what it
+// allows.
+func TestReadmeLicense(t *testing.T) {
+	t.Setenv("DOKKU_NO_COLOR", "1")
+	clearImageEnv(t)
+
+	for name, expected := range map[string]bool{"vernemq": true, "redis": false} {
+		t.Run(name, func(t *testing.T) {
+			readme, err := Readme(ReadmeInput{
+				Commands: helpTestCommands(),
+				Data:     NewDocumentationData(DocumentationDataInput{Datastore: service.Datastores[name]}),
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+
+			if actual := strings.Contains(readme, "### Image license"); actual != expected {
+				t.Errorf("expected the license section to be present to be %t, got %t", expected, actual)
+			}
+
+			if !expected {
+				return
+			}
+
+			for _, want := range []string{
+				"[VerneMQ EULA](https://vernemq.com/end-user-license-agreement)",
+				"`dokku vernemq:create` accepts it on your behalf",
+				"personal, non-commercial and experimental use only",
+			} {
+				if !strings.Contains(readme, want) {
+					t.Errorf("expected the license section to contain %q", want)
+				}
+			}
+		})
+	}
+}
+
 // The section is only written for a datastore that keeps starts of names for
 // accounts of its own, and lists every one of them.
 func TestReadmeReservedPrefixes(t *testing.T) {

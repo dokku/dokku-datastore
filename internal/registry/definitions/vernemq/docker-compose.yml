@@ -1,0 +1,366 @@
+---
+services:
+  vernemq:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # the image's entrypoint writes vernemq.conf and vm.args from the
+    # environment each time it starts, binds every listener to the address of
+    # one network alone, and names the node after that address, which changes
+    # whenever the container is made again. Both files are written by dokku
+    # instead, so the broker is started directly. Config options are arguments
+    # to the erlang vm, such as +S 2:2
+    entrypoint: ""
+    command: ["vernemq", "console", "-noshell", "-noinput"]
+
+    environment:
+      # epmd, which the erlang vm starts, is kept to the container as the node
+      # itself is in vm.args. Anything on the network that reached either could
+      # run code in the broker
+      ERL_EPMD_ADDRESS: "127.0.0.1"
+
+    volumes:
+      # the message store, the metadata holding subscriptions and the sessions
+      # kept for clients that are offline, and the configs vernemq generates
+      # from vernemq.conf as it starts
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /vernemq/data
+      # where the release reads vernemq.conf and vm.args from, beside the acl,
+      # the conf.d directory an operator's settings go in, and the auth
+      # directory the broker's accounts are kept in
+      - type: bind
+        source: "{{ .HostRoot }}/config"
+        target: /vernemq/etc
+      # the error log, which vernemq writes as a file beside the console log it
+      # is told to send to the container's output
+      - type: bind
+        source: "{{ .HostRoot }}/log"
+        target: /vernemq/log
+      - type: bind
+        source: "{{ .HostRoot }}/certs"
+        target: /certs
+
+    configs:
+      - source: vernemq_conf
+        target: /vernemq/etc/vernemq.conf
+        rewrite: true
+      - source: vm_args
+        target: /vernemq/etc/vm.args
+        rewrite: true
+      - source: vmq_acl
+        target: /vernemq/etc/vmq.acl
+      - source: local_conf
+        target: /vernemq/etc/conf.d/local.conf
+
+    # the tls port comes last, so a service exposed before it existed keeps
+    # each of its host ports on the container port it was exposed on
+    ports:
+      - name: native
+        target: 1883
+        primary: true
+      - name: websocket
+        target: 8080
+      - name: http
+        target: 8888
+      - name: native_tls
+        target: 8883
+
+configs:
+  # written each time the container is made, so that what dokku sets follows the
+  # service: a moved volume, a new service memory, a new release. What an
+  # operator sets goes in conf.d, which is read last so that it wins
+  vernemq_conf:
+    content: |
+      # written by dokku each time the service's container is made, so a change
+      # made here is lost. Settings of your own go in a file in conf.d, which is
+      # read after this one, so that what is set there wins.
+      # https://docs.vernemq.com/configuring-vernemq/the-vernemq-conf-file
+
+      # the image will not start until its license is accepted, which creating
+      # the service did. https://vernemq.com/end-user-license-agreement
+      accept_eula = yes
+
+      # to the container's output, which is what dokku's logs command reads.
+      # Errors are written to a file in the log volume as well
+      log.console = console
+      log.error.file = {{ .Target.log }}/error.log
+
+      # where the data volume is mounted, so that a service that moved it keeps
+      # its messages, sessions and subscriptions there
+      setup.data_dir = {{ .Target.data }}
+      platform_data_dir = {{ .Target.data }}
+      vmq_generic_msg_store.store_dir = {{ .Target.data }}/msgstore
+      vmq_swc.directory = {{ .Target.data }}/swc_meta
+      vmq_swc.dkm_directory = {{ .Target.data }}/swc_dkm
+
+      allow_anonymous = off
+
+      # every listener on every network the container is attached to. The
+      # clustering listener is kept to the container, since a service is a
+      # single node
+      listener.tcp.default = 0.0.0.0:1883
+      listener.ws.default = 0.0.0.0:8080
+      listener.http.default = 0.0.0.0:8888
+      listener.vmq.clustering = 127.0.0.1:44053
+
+      # the certificate is its own authority, which vernemq needs one of to
+      # start the listener, and asks a client for none
+      listener.ssl.default = 0.0.0.0:8883
+      listener.ssl.certfile = {{ .Target.certs }}/server.crt
+      listener.ssl.keyfile = {{ .Target.certs }}/server.key
+      listener.ssl.cafile = {{ .Target.certs }}/server.crt
+      listener.ssl.tls_version = tlsv1.3,tlsv1.2
+
+      # read again every second, so that a user made, changed or destroyed
+      # can connect with what it was given as soon as the command returns
+      vmq_passwd.password_file = {{ .Target.config }}/auth/vmq.passwd
+      vmq_passwd.password_reload_interval = 1
+      vmq_acl.acl_file = {{ .Target.config }}/vmq.acl
+      vmq_acl.acl_reload_interval = 1
+      {{- if .ServiceMemory }}
+
+      # the memory leveldb may take for its caches, which is otherwise a share
+      # of the memory the host has
+      leveldb.maximum_memory = {{ .ServiceMemory }}MB
+      {{- end }}
+
+      include conf.d/*.conf
+
+  # the image's own, with the node named for the container rather than for an
+  # address it may not keep, erlang distribution kept to the container, and a
+  # crash dump written to the log volume rather than the container's own
+  # filesystem
+  vm_args:
+    content: |
+      +P 512000
+      +e 256000
+      -env ERL_CRASH_DUMP {{ .Target.log }}/erl_crash.dump
+      -env ERL_FULLSWEEP_AFTER 0
+      +Q 512000
+      +A 64
+      -setcookie vmq
+      -name VerneMQ@127.0.0.1
+      -kernel inet_dist_use_interface {127,0,0,1}
+      +K true
+      +W w
+      +sbwt none
+      +sbwtdcpu none
+      +sbwtdio none
+      -smp enable
+      +zdbbl 32768
+
+  # seeded once and never rewritten, so an operator's rules survive. It is read
+  # again every second
+  vmq_acl:
+    content: |
+      # what each account may publish and subscribe to. The file is created
+      # once and is not rewritten, and is read again every second.
+      # https://docs.vernemq.com/configuring-vernemq/file-auth
+      topic #
+
+  local_conf:
+    content: |
+      # settings for this service go here, or in any other file in this
+      # directory ending in .conf. They are read after vernemq.conf, so what is
+      # set here wins. The file is created once and is not rewritten.
+      # https://docs.vernemq.com/configuring-vernemq/the-vernemq-conf-file
+
+x-dokku:
+  plugin: vernemq
+  title: VerneMQ
+  scheme: mqtt
+  alias: VERNEMQ
+
+  dsn: "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}"
+  wait: native
+
+  # an erlang release, which takes longer to start than the probe's own default
+  # allows on a slow host
+  wait_timeout: 60
+
+  # the binary packages and the image are licensed apart from vernemq's source,
+  # and the image will not start until that license is accepted. Creating a
+  # service accepts it, which the user is told each time one is made
+  license:
+    name: VerneMQ EULA
+    url: https://vernemq.com/end-user-license-agreement
+    notice: |
+      It allows personal, non-commercial and experimental use only, which does not include production or pre-production.
+      Any commercial use needs a paid subscription from Octavo Labs AG.
+
+  # how much memory leveldb may take, which is otherwise left to vernemq. It is
+  # read as the broker starts, so a new size waits for the container to be made
+  # again
+  service_memory: {}
+
+  # a user can publish and subscribe to every topic, as the acl allows. There
+  # are no databases to make: an app makes its own topics. Each runs beside the
+  # service, so that a service made before a release changed the script is
+  # still managed with the new one
+  users:
+    default: "{{ .ServiceName }}"
+    secret: password
+    create:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-vernemq-users", "create", "{{ .Args.user }}"]
+      env:
+        VERNEMQ_PASSWORD_FILE: "{{ .Target.config }}/auth/vmq.passwd"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+    destroy:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-vernemq-users", "destroy", "{{ .Args.user }}"]
+      env:
+        VERNEMQ_PASSWORD_FILE: "{{ .Target.config }}/auth/vmq.passwd"
+    change:
+      mode: sidecar
+      entrypoint: ""
+      exec: ["dokku-vernemq-users", "change", "{{ .Args.user }}"]
+      env:
+        VERNEMQ_PASSWORD_FILE: "{{ .Target.config }}/auth/vmq.passwd"
+        NEW_PASSWORD: "{{ .NewSecret }}"
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 32
+      env: SERVICE_PASSWORD
+
+      # written to the password file when the service is made, so the account
+      # is given its new one there, which the broker reads again while it runs
+      change:
+        mode: sidecar
+        entrypoint: ""
+        exec: ["dokku-vernemq-users", "change", "{{ .ServiceName }}"]
+        env:
+          VERNEMQ_PASSWORD_FILE: "{{ .Target.config }}/auth/vmq.passwd"
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    pre_create:
+      # vernemq runs as 10000, and writes to the data and log directories, and
+      # to the auth directory its accounts are kept in, since vmq-passwd writes
+      # a new file beside the one it replaces. The rest of the config directory
+      # stays with dokku, which writes vernemq.conf and vm.args there.
+      #
+      # The service's account is written to the password file here, so its
+      # password reaches no container but this one, and never the broker's
+      # environment. It is read from the hook's own environment and written to
+      # vmq-passwd's input, since it takes none on its command line.
+      #
+      # The certificate is made before the service runs rather than after. It is
+      # left alone once it exists, so a service keeps the identity it was
+      # created with rather than being given a new one each time its container
+      # is remade. The directory holding it stays with dokku, so destroy can
+      # still unlink what is inside it
+      user: "0"
+      entrypoint: ""
+      volumes:
+        - type: bind
+          source: "{{ .HostRoot }}/data"
+          target: /seed-data
+        - type: bind
+          source: "{{ .HostRoot }}/log"
+          target: /seed-log
+        - type: bind
+          source: "{{ .HostRoot }}/config"
+          target: /seed-config
+        - type: bind
+          source: "{{ .HostRoot }}/certs"
+          target: /certs
+      env:
+        VERNEMQ_USER: "{{ .ServiceName }}"
+        VERNEMQ_PASSWORD: "{{ .Secret.password }}"
+      exec:
+        - sh
+        - -c
+        - >-
+          set -e;
+          mkdir -p /seed-config/auth;
+          touch /seed-config/auth/vmq.passwd;
+          printf '%s\n%s\n' "$VERNEMQ_PASSWORD" "$VERNEMQ_PASSWORD" |
+          vmq-passwd /seed-config/auth/vmq.passwd "$VERNEMQ_USER" >/dev/null;
+          chown 10000:10000 /seed-data /seed-log /seed-config/auth /seed-config/auth/vmq.passwd;
+          chmod 700 /seed-config/auth;
+          chmod 600 /seed-config/auth/vmq.passwd;
+          test -f /certs/server.key ||
+          openssl req -new -newkey rsa:4096 -x509 -days 365000 -nodes
+          -out /certs/server.crt -keyout /certs/server.key -batch >/dev/null 2>&1;
+          chown 10000:10000 /certs/server.key /certs/server.crt;
+          chmod 600 /certs/server.key;
+          chmod 644 /certs/server.crt
+
+    # vernemq listens before the plugins that log clients in and let them
+    # publish are loaded, and until they are it refuses every login, so the
+    # service is only ready once both have registered their hooks
+    ready:
+      exec:
+        - sh
+        - -c
+        - >-
+          plugins="$(vmq-admin plugin show)" &&
+          printf '%s\n' "$plugins" | grep -q "vmq_passwd:auth_on_register/" &&
+          printf '%s\n' "$plugins" | grep -q "vmq_acl:auth_on_publish/"
+
+  # the certificate the server was started with, so that a client off the host
+  # can verify it is talking to this service. Read from the running container
+  # rather than the host, which keeps it following a moved certs volume
+  custom_commands:
+    certificate:
+      description: print the certificate the {{.Title}} service encrypts connections with
+      documentation: |
+        print the certificate the {{.Title}} service encrypts connections with
+        > NOTE: the service must be running
+        dokku {{.Command "certificate"}} lollipop
+        save it to verify the server from a client off the host
+        dokku {{.Command "certificate"}} lollipop > server.crt
+      exec: ["cat", "{{ .Target.certs }}/server.crt"]
+
+  # no connect, export or import: vernemq ships no client, and nothing that
+  # dumps the messages and sessions it holds. Clone and the backup family fall
+  # out of that.
+  commands:
+    # the retained messages, the subscriptions and the sessions held for clients
+    # that are offline, with the messages queued for them, are all in the data
+    # directory, which is emptied while the service is stopped. The accounts
+    # and the acl are kept in the config directory, and are left alone
+    reset:
+      mode: offline
+      entrypoint: ""
+      exec: ["find", "{{ .Target.data }}", "-mindepth", "1", "-delete"]
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Connecting a client
+      body: |
+        a linked app is given an 'mqtt' url naming the service's account, which most clients take the host, user and password out of.
+        mqtt over websockets is served on port 8080 at the path '/mqtt', for the same accounts.
+        retained messages are written to disk once a second, so one published in the second before the service stops is lost.
+        every account may publish and subscribe to every topic, which the acl in '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/config/vmq.acl' decides.
+        the acl is created once and is not rewritten, and is read again every second.
+        port 8888 answers '/health', '/status.json' and '/metrics', the last in prometheus' format, for anyone who can reach it, since vernemq asks for no login there.
+
+    - title: Encrypting connections with TLS
+      body: |
+        every {{.Title}} service is created with a self-signed certificate, and serves mqtts on port 8883.
+        the plain listener on port 1883 is kept beside it, so a linked app keeps the url it was given, and a client asks for an encrypted connection by connecting to the tls port.
+        the certificate and its key are kept in '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs', and are kept when the service is rebuilt or upgraded.
+        to check that the client is talking to this service, save its certificate and have the client verify the server with it.
+        the certificate names no host, so the client verifies it against the certificate rather than against the hostname it connects to:
+        dokku {{.Command "certificate"}} lollipop > server.crt
+            mqtts://lollipop:PASSWORD@vernemq.example.com:8883
+        to use a certificate of your own, write it and its key over the ones the service was created with as root, and restart the service.
+        writing over the files rather than replacing them keeps the owner and mode the server needs to read its key:
+            sudo sh -c 'cat server.crt > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.crt'
+            sudo sh -c 'cat server.key > /var/lib/dokku/services/{{.CommandPrefix}}/lollipop/certs/server.key'
+        dokku {{.Command "restart"}} lollipop
+
+    - title: Configuring the broker
+      body: |
+        the settings dokku gives the broker are kept in '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/config/vernemq.conf', which is written again each time the service's container is made.
+        settings of your own go in '/var/lib/dokku/services/{{.CommandPrefix}}/lollipop/config/conf.d/local.conf', or any other file in that directory ending in '.conf', which are read after it and win.
+        config options are arguments to the erlang vm the broker runs in:
+        dokku {{.Command "create"}} lollipop --config-options "+S 2:2"
+        leveldb, which holds the retained messages and the sessions kept for offline clients, may use up to 70 percent of the host's memory for its caches unless the service is given a service memory, which it is then held to.

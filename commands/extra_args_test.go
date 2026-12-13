@@ -140,3 +140,27 @@ func TestCreateDocumentationExportsNothing(t *testing.T) {
 		})
 	}
 }
+
+// A datastore whose image runs under a license that creating a service accepts
+// says so where create is documented, and one whose image asks for nothing says
+// nothing.
+func TestCreateDocumentationNamesTheLicense(t *testing.T) {
+	for name, expected := range map[string]bool{"vernemq": true, "redis": false} {
+		t.Run(name, func(t *testing.T) {
+			data := internal.NewDocumentationData(internal.DocumentationDataInput{Datastore: service.Datastores[name]})
+
+			documentation, err := internal.RenderDocumentation((&CreateCommand{}).Documentation(), data)
+			if err != nil {
+				t.Fatalf("unable to render the create documentation: %s", err)
+			}
+
+			if actual := strings.Contains(documentation, "https://vernemq.com/end-user-license-agreement"); actual != expected {
+				t.Errorf("expected the create documentation to name the license to be %t, got %t:\n%s", expected, actual, documentation)
+			}
+
+			if strings.Contains(documentation, "\n\n") {
+				t.Error("expected the create documentation to have no blank lines left by the conditional")
+			}
+		})
+	}
+}

@@ -49,6 +49,7 @@ func TestAccountFlagsAreDocumentedWhereTheyAreTaken(t *testing.T) {
 		"artemis":    {user: true},
 		"kafka":      {user: true},
 		"opensearch": {user: true},
+		"vernemq":    {user: true},
 		"qdrant":     {},
 		"etcd":       {},
 		"elasticmq":  {},

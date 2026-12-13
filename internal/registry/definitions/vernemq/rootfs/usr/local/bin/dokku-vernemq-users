@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# dokku-vernemq-users manages the accounts of a vernemq service, beside it in its
+# network namespace.
+#
+# Usage: dokku-vernemq-users <create|destroy|change> <user>
+#
+# VerneMQ keeps its accounts in a password file it reads again every second, so
+# an account is made, changed or destroyed by writing that file, and the broker
+# takes the change while it runs. vmq-passwd hashes the password, which it reads
+# from its input twice, as it would from a terminal, rather than from its
+# command line, where every user on the host could read it.
+#
+# The password file is VERNEMQ_PASSWORD_FILE, and the password being given
+# NEW_PASSWORD.
+set -eo pipefail
+
+# how long the broker may take to read the file again, which is once a second,
+# so that the account can be used as soon as the command returns
+RELOAD_WAIT=2
+
+# vmq-passwd prompts for the password on its output, so it is only heard from
+# when it fails
+passwd() {
+  declare output
+  if output="$(vmq-passwd "$@" 2>&1)"; then
+    return
+  fi
+
+  grep -v -e "^Password:" -e "^Reenter password:" -e "^$" <<<"$output" >&2
+  exit 1
+}
+
+main() {
+  declare action="$1" user="$2"
+  if [[ -z "$user" ]]; then
+    echo "usage: $0 <create|destroy|change> <user>" >&2
+    exit 1
+  fi
+
+  case "$action" in
+  create | change)
+    passwd "$VERNEMQ_PASSWORD_FILE" "$user" <<<"$NEW_PASSWORD
+$NEW_PASSWORD"
+    ;;
+  destroy)
+    passwd -D "$VERNEMQ_PASSWORD_FILE" "$user"
+    ;;
+  *)
+    echo "unknown action $action" >&2
+    exit 1
+    ;;
+  esac
+
+  sleep "$RELOAD_WAIT"
+}
+
+main "$@"
