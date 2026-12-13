@@ -647,7 +647,7 @@ dokku vernemq:create lollipop
 dokku vernemq:link lollipop playground
 ```
 
-The `vernemq/vernemq` image runs under the VerneMQ EULA, and the broker will not start until it is accepted. It allows personal, non-commercial and experimental use only, which does not include production or pre-production, and any commercial use needs a paid subscription from Octavo Labs AG. Creating a service accepts it on your behalf, and `create` says so each time, as `clone` and a restore from a backup do, so do not create one unless its terms allow your use of it. Read it in full at https://vernemq.com/end-user-license-agreement.
+The `vernemq/vernemq` image runs under the VerneMQ EULA, and the broker will not start until it is accepted. It allows personal, non-commercial and experimental use only, which does not include production or pre-production, and any commercial use needs a paid subscription from Octavo Labs AG. Creating a service accepts it on your behalf, and `create` says so each time, as `clone` and a restore from a backup do, so do not create one unless its terms allow your use of it. Read it in full at <https://vernemq.com/end-user-license-agreement>.
 
 Every service is created with a self-signed certificate, and serves mqtt over tls on port 8883 beside the plain port. `certificate` prints the certificate, and one of your own is written over `certs/server.crt` and `certs/server.key` and served once the service is restarted.
 
