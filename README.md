@@ -605,6 +605,39 @@ Config options are neo4j settings, each given as `setting=value`, and win over t
 dokku neo4j:create lollipop --config-options "server.memory.pagecache.size=512m"
 ```
 
+## SeaweedFS
+
+SeaweedFS is an object store that speaks s3. A service runs `weed server`, which holds a master, a volume server, a filer and an s3 gateway in one process, and serves s3 on port 8333. A linked app is given an `http://` url in `SEAWEEDFS_URL`, with the access key and secret key of the service's account in place of a user and a password, and its bucket in place of a database. An s3 client is handed the scheme, host and port as its endpoint, the keys as its credentials and the path as its bucket, and is set to path style addressing, since buckets are not addressed by host name. The region is not checked.
+
+```shell
+dokku seaweedfs:create lollipop
+dokku seaweedfs:link lollipop playground
+```
+
+Each bucket is a database, and a service is created with one named after it. S3 refuses an underscore, a dot or an uppercase letter in a bucket name, so the service name is made lowercase and has `_` and `.` replaced by `-`, rather than `-` and `.` replaced by `_` as every other datastore does, and a service whose bucket name s3 would still refuse, such as one shorter than three characters, cannot be created. A bucket made with `create-database` is held to the same rule. The account a service is created with is an administrator, and may make buckets of its own beside the ones the service holds. A user made with `create-user` is an s3 identity whose access key is its name, and can read, write, list and tag the objects in every bucket the service holds and set their acls, but cannot make or remove a bucket. `anonymous` is the identity seaweedfs gives a request that carries no keys, so it cannot be made as a user.
+
+```shell
+dokku seaweedfs:create-database lollipop paintshop
+dokku seaweedfs:create-user lollipop painter
+dokku seaweedfs:link lollipop playground --database paintshop --user painter
+```
+
+SeaweedFS lets every request in when it has no identity, and takes the passwords it is given on its command line or in its environment, where anyone on the host could read them. Neither is given to it. The service's account is written into the config file the s3 gateway reads as the service starts, from a file only its owner can read, so the service has an account from the moment it starts. Changing its password writes the file again and has the gateway reload it, with no restart. The users are kept in the filer, which the gateway reads them from as they change.
+
+Every service also runs seaweedfs's admin ui on port 23646, which logs in as `admin` with the service's root password and is never handed to an app. The root password is read as the admin ui starts, so changing it makes the container again, which `set` refuses without `--allow-restart`. `nginx-expose` puts the admin ui behind a vhost of the host's nginx the way graphite's grafana is, answering to `seaweedfs-<service>.<vhost>` for every global vhost when no domain is given, and `nginx-unexpose` takes it back out. The master, the volume server and the filer take no credentials, so they only listen inside the container, and the iceberg and lance catalogs the gateway would also serve and its usage report are turned off. Config options are flags of `weed server`, passed after the ones the service is started with.
+
+```shell
+dokku seaweedfs:nginx-expose lollipop
+dokku seaweedfs:create lollipop --config-options "-volume.fileSizeLimitMB=512"
+```
+
+An export is a tar archive of the objects in a bucket, each at its key, copied out through s3 rather than from the data directory, so it can be imported into any service. What an object was uploaded with besides its contents, such as its content type, tags and acl, is not kept, and the content type is guessed from its key on import. The users and their keys are not exported. An import reads the whole archive and uploads it into a bucket of its own before it replaces the one named, so an archive that cannot be read or uploaded leaves the bucket as it was. `--all-databases` exports every bucket the server holds, including the ones an app made for itself, each a directory of its own named after it, and an import of one replaces each bucket it holds and leaves the rest alone. A reset deletes every object in the bucket and keeps the bucket.
+
+```shell
+dokku seaweedfs:export lollipop > data.tar
+dokku seaweedfs:import lollipop < data.tar
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -896,7 +929,7 @@ They may be given at `create`, `clone` and `upgrade` as well, with `--volume-tar
 dokku-datastore create redis lollipop --volume-target data=/srv/redis
 ```
 
-Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, etcd's data, documentdb's cluster, gel's data, neo4j's data and logs, the certificates postgres, gel and neo4j serve and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
+Moving a volume moves where it is mounted, not where the image reads and writes. Wherever a definition names one of its volumes' paths itself - the config file redis is started with and the directory it writes its dump to, typesense's data and config, qdrant's data and snapshots, elasticmq's queues, etcd's data, documentdb's cluster, gel's data, neo4j's data and logs, seaweedfs's data, the certificates postgres, gel and neo4j serve and the configs clickhouse's dump scripts read - it follows the volume. The hooks that copy an image's own configuration out still copy it from where the image keeps it, since they run in a container of their own. Nor does what the image does on its own, so an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt. Only move a volume to where the image expects its data. Moving a volume does not move the data on the host, and a config file is seeded into the same directory as before.
 
 Some targets are refused before anything is written:
 
@@ -973,7 +1006,7 @@ dokku postgres:export lollipop --all-databases > all.dump
 dokku postgres:import lollipop --all-databases < all.dump
 ```
 
-postgres, mysql, mariadb, mongo, documentdb, gel, couchdb, clickhouse and cassandra take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, neo4j holds a single one, and opensearch, kafka, qdrant, elasticmq and etcd have no databases, so they refuse the flag, as does a datastore with no `export` at all.
+postgres, mysql, mariadb, mongo, documentdb, gel, couchdb, clickhouse, cassandra and seaweedfs take it, which every definition of them declares with `all_databases` on its `export` and `import` commands. redis and valkey already dump every database the server holds, neo4j holds a single one, and opensearch, kafka, qdrant, elasticmq and etcd have no databases, so they refuse the flag, as does a datastore with no `export` at all.
 
 What the dump holds is up to each datastore:
 
@@ -983,6 +1016,7 @@ What the dump holds is up to each datastore:
 - documentdb dumps every database as the service's account, which reaches every one, and leaves out `admin`, `config` and `local` when it is loaded, as mongo does. The accounts are not in the dump.
 - gel dumps every branch on its own into a tar, leaving out the roles that gel's own dump of every branch carries. Every branch is restored beside the live one before any is swapped in, so an archive that fails to restore leaves them all as they were.
 - couchdb dumps every database whose name does not start with `_`, keyed by name.
+- seaweedfs copies every bucket the server holds into a directory named after it, the ones an app made for itself included, and leaves out the users.
 - clickhouse backs up every database but the ones it keeps for itself, under the names they have, leaving out `default` when it holds no tables. Every database is restored beside the live one before any is swapped in, so an archive that fails to restore leaves them all as they were.
 
 `backup` holds the same dump `export` makes of the service's own database unless it is asked for every database, so a restore built on that dump keeps working, such as a postgres backup loaded with `pg_restore`. Loading one by hand on a server without the roles it names takes `pg_restore -O -x`. A release of this plugin backed up every database by default, which changed the format of every backup under the restores that read it, and a postgres backup became plain sql `pg_restore` refused. A backup holds every database when it is given `--all-databases`, or when the service's `backup-all-databases` property is `true`, which scheduled backups read when they run. `--all-databases=false` backs up only the service's own database on a service set to back up every one. A schedule can set `backup-all-databases` for itself with `set --id`. A datastore that cannot export every database refuses both, and `info --backup-all-databases` reports whether the service's backups hold every database. `clone` copies the property.
@@ -1066,6 +1100,7 @@ How the data is deleted is up to each datastore:
 - cassandra drops every table, materialized view, type, function and aggregate in the keyspace, keeping the keyspace and the grants on it, and clears the snapshots cassandra takes of what it drops.
 - meilisearch deletes every index, and typesense deletes every collection and alias. Both keep their api keys.
 - qdrant deletes every collection, with the aliases that point at it and the snapshots the server kept of it. The api key is kept.
+- seaweedfs deletes every object in the bucket, and keeps the bucket and the users.
 - etcd deletes every key, revokes every lease and compacts its history, so the values it deleted cannot be read back at an older revision. The root account is kept.
 - elasticmq deletes every queue and its messages, and the queues its configuration declares are made again, empty. The service is stopped while this happens.
 - rabbitmq deletes every vhost, which takes their queues and messages with them, and creates the service's vhost again. The accounts are kept.
@@ -1099,7 +1134,7 @@ dokku mysql:set lollipop import-args -- "--max-allowed-packet=1G"
 dokku mysql:set lollipop export-args
 ```
 
-A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres, mongo and documentdb do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant, elasticmq, etcd, gel and neo4j dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
+A datastore declares that its tool takes them with `extra_args: true` on its `export` or `import` command. mysql, mariadb, postgres, mongo and documentdb do. redis, valkey, couchdb, clickhouse, opensearch, kafka, qdrant, elasticmq, etcd, gel, neo4j and seaweedfs dump and load with scripts that never read their arguments, so they refuse extra arguments, and the properties, rather than make a dump without them.
 
 ## Clickhouse export and import
 
@@ -1366,7 +1401,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra, etcd, documentdb, gel and neo4j change the account in the datastore itself, and redis and valkey are told the new password and have the `requirepass` line of their config file written over to match. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra, etcd, documentdb, gel and neo4j change the account in the datastore itself, redis and valkey are told the new password and have the `requirepass` line of their config file written over to match, and seaweedfs has the config file of its s3 gateway written over and reloads it. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, as seaweedfs is on a new root password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 
@@ -1799,9 +1834,9 @@ dokku postgres:info lollipop --databases
 dokku postgres:info lollipop --users
 ```
 
-`create-user` generates a password the way `create` does when none is given, and one of your own may follow the user name. `set-user-password` gives a user a new one, generated the same way when none is given, and rewrites the url of every app linked as that user, restarting it unless `--no-restart` is given. The apps linked as any other user hold nothing the change touches and are left alone, and the same is true of the password of the user the service was created with, which is still changed with `set lollipop password`. `destroy-database` and `destroy-user` remove what was made, asking first unless `--force` is given, and refuse while an app is linked to it. The database and user a service was created with are only removed with the service. A name may only contain lowercase letters, digits and `_`, start with a letter or `_`, and be at most 32 characters long, and the names a datastore keeps for itself are refused.
+`create-user` generates a password the way `create` does when none is given, and one of your own may follow the user name. `set-user-password` gives a user a new one, generated the same way when none is given, and rewrites the url of every app linked as that user, restarting it unless `--no-restart` is given. The apps linked as any other user hold nothing the change touches and are left alone, and the same is true of the password of the user the service was created with, which is still changed with `set lollipop password`. `destroy-database` and `destroy-user` remove what was made, asking first unless `--force` is given, and refuse while an app is linked to it. The database and user a service was created with are only removed with the service. A name may only contain lowercase letters, digits and `_`, start with a letter or `_`, and be at most 32 characters long, and the names a datastore keeps for itself are refused. A seaweedfs database is an s3 bucket, whose name may only contain lowercase letters, digits and `-`, start and end with a letter or digit, and be 3 to 63 characters long.
 
-Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. A cassandra user is a role granted every permission on every keyspace the service holds, but cannot manage roles. Users and databases are made by the `cassandra` superuser, which logs in with the service's root password. A gel user is a role given every permission gel has but superuser, on every branch, so it cannot manage roles or the server. A documentdb user is the exception: documentdb has no role reaching only some databases, so each is given every database and the server to manage, the same as its `admin` account. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
+Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. A cassandra user is a role granted every permission on every keyspace the service holds, but cannot manage roles. Users and databases are made by the `cassandra` superuser, which logs in with the service's root password. A gel user is a role given every permission gel has but superuser, on every branch, so it cannot manage roles or the server. A seaweedfs user is an s3 identity that can read, write, list and tag the objects in every bucket the service holds and set their acls, but cannot make or remove a bucket. A documentdb user is the exception: documentdb has no role reaching only some databases, so each is given every database and the server to manage, the same as its `admin` account. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
 
 | datastore                                   | databases                                  | users |
 | ------------------------------------------- | ------------------------------------------ | ----- |
@@ -1814,6 +1849,7 @@ Every user made in a service can use every database it holds, including the ones
 | rabbitmq                                    | vhosts, made with `create-database`        | yes   |
 | redis, valkey                               | their sixteen, numbered from 0             | yes   |
 | rethinkdb, solr                             | made with `create-database`, cores on solr | no    |
+| seaweedfs                                   | buckets, made with `create-database`       | yes   |
 
 Redis and valkey always hold sixteen databases, so there are none to make, and an app is linked to one by its index with `link --database 3`. The bound is the server's default rather than the `databases` line of the service's own config. A clickhouse or redis service made before this only takes users once its container has been made again, since the server is only told where to keep them as it starts: `create-user` says so, and `stop` and then `start` make it again. A clickhouse url using the `http` scheme names no database, so `--database` changes the native url alone.
 

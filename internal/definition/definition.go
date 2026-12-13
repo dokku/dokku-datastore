@@ -504,6 +504,89 @@ type Databases struct {
 	// with Fixed. One that makes its databases uses the one named for the
 	// service.
 	Default string `yaml:"default"`
+
+	// Naming is the rule a database the datastore makes is named by, for a
+	// datastore whose databases cannot take the identifiers every other one
+	// does. Empty is that identifier, and DatabaseNamingS3Bucket an s3 bucket
+	// name. A named rule rather than a pattern, since a definition is a file a
+	// plugin checkout may override, and a pattern it chose would be written
+	// into statements and urls unescaped.
+	Naming string `yaml:"naming"`
+}
+
+// DatabaseNamingS3Bucket names databases the way s3 names buckets: lowercase
+// letters, digits and hyphens, and three to sixty three characters long.
+const DatabaseNamingS3Bucket = "s3-bucket"
+
+// identifierPattern is what a database or account made in a service may be
+// called unless its datastore names databases another way. It is written into
+// statements and urls without being escaped, so it is held to what every
+// datastore takes as an identifier as it is, and to the shortest limit among
+// them, which is mysql's thirty two characters for an account.
+var identifierPattern = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,31}$`)
+
+// s3BucketPattern is an s3 bucket name: lowercase letters, digits and hyphens,
+// starting and ending with a letter or digit. Dots are left out: s3 takes them,
+// but a bucket with one in its name cannot be reached over tls at a virtual
+// hosted address.
+var s3BucketPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+
+// IsIdentifier reports whether a name is one a database or account made in a
+// service may have under the default naming.
+func IsIdentifier(name string) bool {
+	return identifierPattern.MatchString(name)
+}
+
+// DatabaseNaming is the rule a datastore's databases are named by.
+type DatabaseNaming string
+
+// NamingRule is the rule the databases a datastore makes are named by, which is
+// the default one for a datastore with no databases block.
+func (d *Databases) NamingRule() DatabaseNaming {
+	if d == nil {
+		return ""
+	}
+
+	return DatabaseNaming(d.Naming)
+}
+
+// Known reports whether the rule is one the tool implements.
+func (n DatabaseNaming) Known() bool {
+	return n == "" || n == DatabaseNamingS3Bucket
+}
+
+// Sanitize is the database name a new service is given, which is its own name
+// with the characters the datastore refuses replaced.
+func (n DatabaseNaming) Sanitize(serviceName string) string {
+	if n == DatabaseNamingS3Bucket {
+		// s3 refuses uppercase and underscores, which a service name may have
+		name := strings.ToLower(serviceName)
+		name = strings.ReplaceAll(name, "_", "-")
+		return strings.ReplaceAll(name, ".", "-")
+	}
+
+	name := strings.ReplaceAll(serviceName, ".", "_")
+	return strings.ReplaceAll(name, "-", "_")
+}
+
+// Valid reports whether a database may be called a name.
+func (n DatabaseNaming) Valid(name string) bool {
+	if n == DatabaseNamingS3Bucket {
+		// the prefix and suffix s3 keeps for names of its own
+		return s3BucketPattern.MatchString(name) && !strings.HasPrefix(name, "xn--") && !strings.HasSuffix(name, "-s3alias")
+	}
+
+	return identifierPattern.MatchString(name)
+}
+
+// Rule describes the names Valid takes, to complete "it may only ..." in a
+// message refusing one.
+func (n DatabaseNaming) Rule() string {
+	if n == DatabaseNamingS3Bucket {
+		return "contain lowercase letters, digits and '-', start and end with a letter or digit, and be 3 to 63 characters long"
+	}
+
+	return "contain lowercase letters, digits and '_', start with a letter or '_', and be at most 32 characters long"
 }
 
 // Makes reports whether a datastore makes the databases a service holds, rather

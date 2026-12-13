@@ -1,0 +1,108 @@
+#!/bin/sh
+# Writes the settings seaweedfs reads its credentials from, and changes the
+# password of the identity the service was created with.
+#
+# Called as configure or change-password, as root, in the service's container.
+# configure writes the identity the s3 gateway takes from its config file and
+# the admin ui's login from the files the passwords are seeded into.
+# change-password writes the new password over the seeded one, writes the
+# identity again and has weed reload it, which it does without a restart. The
+# seeded file is written too, so the service keeps the password when its
+# container is restarted rather than made again.
+#
+# DOKKU_SEAWEEDFS_CONFIG, DOKKU_SEAWEEDFS_USER and NEW_PASSWORD are read from
+# the environment. The image has no bash, so this is plain sh.
+set -e
+
+CONFIG="${DOKKU_SEAWEEDFS_CONFIG:-/etc/dokku-seaweedfs}"
+AUTH="$CONFIG/auth"
+ROOT_AUTH="$CONFIG/root_auth"
+
+# where weed reads them, inside the container rather than in a volume, since
+# they are written again each time the service starts
+S3_CONFIG="/etc/seaweedfs/s3.json"
+SECURITY="/etc/seaweedfs/security.toml"
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+# a value as a string both json and toml read: quoted, with its backslashes and
+# quotes escaped. A control character would need escaping of its own, and no
+# password has one, so it is refused rather than written
+quoted() {
+  case "$1" in
+  *[[:cntrl:]]*) fail "a password may not hold a control character" ;;
+  esac
+  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
+# a file only the user weed runs as can read, written whole before it replaces
+# the one before it, so weed never reads it half written
+write_private() {
+  target="$1"
+  partial="$target.partial"
+  (umask 077 && cat >"$partial")
+  chown seaweed:seaweed "$partial"
+  mv -f "$partial" "$target"
+}
+
+# the identity the service was created with, which may do anything, and which
+# no identity kept in the filer can replace
+write_s3_config() {
+  user="$(quoted "$DOKKU_SEAWEEDFS_USER")"
+  secret="$(quoted "$1")"
+  printf '{"identities":[{"name":%s,"credentials":[{"accessKey":%s,"secretKey":%s}],"actions":["Admin","Read","Write","List","Tagging","ReadAcp","WriteAcp"]}]}\n' \
+    "$user" "$user" "$secret" | write_private "$S3_CONFIG"
+}
+
+configure() {
+  [ -n "$DOKKU_SEAWEEDFS_USER" ] || fail "DOKKU_SEAWEEDFS_USER is not set"
+  [ -s "$AUTH" ] || fail "the password file $AUTH is missing or empty"
+  [ -s "$ROOT_AUTH" ] || fail "the root password file $ROOT_AUTH is missing or empty"
+
+  mkdir -p "$(dirname "$S3_CONFIG")"
+  write_s3_config "$(cat "$AUTH")"
+  printf '[admin]\nuser = "admin"\npassword = %s\n' "$(quoted "$(cat "$ROOT_AUTH")")" | write_private "$SECURITY"
+}
+
+# the seeded file keeps its owner and mode, and the identity is only written
+# once the password is in it, so a password that cannot be kept is never one
+# the gateway takes
+change_password() {
+  [ -n "$NEW_PASSWORD" ] || fail "NEW_PASSWORD is not set"
+  [ -n "$DOKKU_SEAWEEDFS_USER" ] || fail "DOKKU_SEAWEEDFS_USER is not set"
+  quoted "$NEW_PASSWORD" >/dev/null
+
+  printf '%s' "$NEW_PASSWORD" >"$AUTH.partial"
+  chmod 600 "$AUTH.partial"
+  chown "$(stat -c %u:%g "$AUTH")" "$AUTH.partial"
+  mv -f "$AUTH.partial" "$AUTH"
+
+  write_s3_config "$NEW_PASSWORD"
+  kill -HUP 1
+  wait_for_password
+}
+
+# weed reloads its config file a moment after the hangup, so the change is
+# only done once the gateway takes the new password. The keys reach curl on
+# stdin rather than as an argument
+wait_for_password() {
+  for _ in $(seq 1 30); do
+    status="$(printf 'user = %s\n' "$(quoted "$DOKKU_SEAWEEDFS_USER:$NEW_PASSWORD")" |
+      curl -s -K - -o /dev/null -w '%{http_code}' --aws-sigv4 "aws:amz:us-east-1:s3" http://127.0.0.1:8333/ || true)"
+    [ "$status" = "200" ] && return 0
+    sleep 1
+  done
+  fail "the s3 gateway did not take the new password"
+}
+
+case "${1:-}" in
+configure) configure ;;
+change-password) change_password ;;
+*)
+  echo "usage: dokku-seaweedfs configure|change-password" >&2
+  exit 2
+  ;;
+esac

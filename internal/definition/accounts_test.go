@@ -173,6 +173,16 @@ func TestParseRejectsBrokenAccounts(t *testing.T) {
 			expected: "which is not a number of databases",
 		},
 		{
+			name:     "a naming the tool does not know",
+			compose:  strings.Replace(accountsCompose, "  databases:\n", "  databases:\n    naming: dns-label\n", 1),
+			expected: `x-dokku.databases.naming is "dns-label", which is not "s3-bucket" or empty`,
+		},
+		{
+			name:     "a naming for databases that are never made",
+			compose:  strings.Replace(fixedCompose, "    fixed: 16\n", "    fixed: 16\n    naming: s3-bucket\n", 1),
+			expected: "a fixed database is never made",
+		},
+		{
 			name:     "a default for databases that are made",
 			compose:  strings.Replace(accountsCompose, "  databases:\n", "  databases:\n    default: \"0\"\n", 1),
 			expected: "only names an index of fixed databases",
@@ -299,5 +309,73 @@ func TestWithDefaultAccountWithoutUsers(t *testing.T) {
 
 	if scope.DefaultDatabase != "0" {
 		t.Errorf("expected the default database %q, got %q", "0", scope.DefaultDatabase)
+	}
+}
+
+func TestParseReadsDatabaseNaming(t *testing.T) {
+	parsed, err := parseCompose(t, strings.Replace(accountsCompose, "  databases:\n", "  databases:\n    naming: s3-bucket\n", 1))
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	if rule := parsed.Dokku.Databases.NamingRule(); rule != DatabaseNamingS3Bucket {
+		t.Errorf("expected the s3 bucket naming, got %q", rule)
+	}
+}
+
+// A datastore with no databases block, or one that names none, names a
+// service's database the way the bash plugins did
+func TestDatabaseNamingSanitizesServiceNames(t *testing.T) {
+	var none *Databases
+	tests := []struct {
+		naming      DatabaseNaming
+		serviceName string
+		expected    string
+	}{
+		{naming: none.NamingRule(), serviceName: "information-schema", expected: "information_schema"},
+		{naming: "", serviceName: "d.erp", expected: "d_erp"},
+		{naming: "", serviceName: "Lollipop", expected: "Lollipop"},
+		{naming: DatabaseNamingS3Bucket, serviceName: "lollipop", expected: "lollipop"},
+		{naming: DatabaseNamingS3Bucket, serviceName: "Paint_Shop", expected: "paint-shop"},
+		{naming: DatabaseNamingS3Bucket, serviceName: "d.erp", expected: "d-erp"},
+	}
+
+	for _, test := range tests {
+		if actual := test.naming.Sanitize(test.serviceName); actual != test.expected {
+			t.Errorf("expected %q under %q naming to become %q, got %q", test.serviceName, test.naming, test.expected, actual)
+		}
+	}
+}
+
+func TestDatabaseNamingValidatesNames(t *testing.T) {
+	tests := []struct {
+		naming DatabaseNaming
+		name   string
+		valid  bool
+	}{
+		{naming: "", name: "paint_shop", valid: true},
+		{naming: "", name: "_staging", valid: true},
+		{naming: "", name: "paint-shop"},
+		{naming: "", name: "Paint"},
+		{naming: "", name: strings.Repeat("a", 33)},
+		{naming: DatabaseNamingS3Bucket, name: "paint-shop", valid: true},
+		{naming: DatabaseNamingS3Bucket, name: "abc", valid: true},
+		{naming: DatabaseNamingS3Bucket, name: "1st-floor", valid: true},
+		{naming: DatabaseNamingS3Bucket, name: strings.Repeat("a", 63), valid: true},
+		{naming: DatabaseNamingS3Bucket, name: strings.Repeat("a", 64)},
+		{naming: DatabaseNamingS3Bucket, name: "ab"},
+		{naming: DatabaseNamingS3Bucket, name: "paint_shop"},
+		{naming: DatabaseNamingS3Bucket, name: "Paint-Shop"},
+		{naming: DatabaseNamingS3Bucket, name: "-paint"},
+		{naming: DatabaseNamingS3Bucket, name: "paint-"},
+		{naming: DatabaseNamingS3Bucket, name: "paint.shop"},
+		{naming: DatabaseNamingS3Bucket, name: "xn--paint"},
+		{naming: DatabaseNamingS3Bucket, name: "paint-s3alias"},
+	}
+
+	for _, test := range tests {
+		if actual := test.naming.Valid(test.name); actual != test.valid {
+			t.Errorf("expected %q under %q naming to be valid %t, got %t", test.name, test.naming, test.valid, actual)
+		}
 	}
 }

@@ -1,0 +1,337 @@
+---
+# seaweedfs, an object store that speaks s3. A service runs `weed server` with
+# the master, volume server, filer and s3 gateway in one process, and the admin
+# ui beside it. Only the s3 gateway and the admin ui are reachable from outside
+# the container: the master, volume server and filer take no credentials, so
+# they listen on the loopback interface alone
+services:
+  seaweedfs:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+
+    # the start script writes the identity the service was created with and the
+    # admin ui's login from the files the passwords are seeded into, starts the
+    # admin ui, and hands over to the image's own entrypoint, which drops to
+    # the user the image runs weed as and sets its fips mode. The image's
+    # entrypoint is cleared, since it would only take the script as a command
+    # for weed to run
+    entrypoint: ""
+    command: ["dokku-seaweedfs-start"]
+
+    environment:
+      # where each volume is mounted, so that each follows a moved one
+      DOKKU_SEAWEEDFS_DATA: "{{ .Target.data }}"
+      DOKKU_SEAWEEDFS_CONFIG: "{{ .Target.config }}"
+
+      # the access key of the identity the service was created with, which is
+      # the account a linked app is handed
+      DOKKU_SEAWEEDFS_USER: "{{ .DefaultUsername }}"
+
+      # the image's filer config keeps the filer's metadata in /data whatever
+      # the data directory is, so it is named here to follow a moved volume
+      WEED_LEVELDB2_DIR: "{{ .Target.data }}/filerldb2"
+
+      # the volume server has a slot for each gigabyte the disk has free, and
+      # the master grows seven volumes at once for each bucket, so a disk with
+      # little room left is out of slots after a bucket or two and every write
+      # to a newer one fails. One at a time, as weed mini does
+      WEED_MASTER_VOLUME_GROWTH_COPY_1: "1"
+
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /data
+      # the files the passwords are read from as the service starts
+      - type: bind
+        source: "{{ .HostRoot }}/config"
+        target: /etc/dokku-seaweedfs
+
+    # written each time the container is made, so that a changed password
+    # reaches it, and readable by their owner alone. The start script reads
+    # them as root. The passwords are handed over as files rather than in the
+    # environment, where anyone able to inspect the container could read them
+    configs:
+      - source: auth
+        target: /etc/dokku-seaweedfs/auth
+        mode: "0600"
+        rewrite: true
+      - source: root_auth
+        target: /etc/dokku-seaweedfs/root_auth
+        mode: "0600"
+        rewrite: true
+
+    # s3, which a linked app speaks, and the admin ui, which nginx-expose puts
+    # behind a vhost
+    ports:
+      - name: native
+        target: 8333
+        primary: true
+      - name: admin
+        target: 23646
+
+configs:
+  auth:
+    content: "{{ .Secret.password }}"
+  root_auth:
+    content: "{{ .Secret.root_password }}"
+
+x-dokku:
+  plugin: seaweedfs
+  title: SeaweedFS
+
+  # http rather than s3: a linked app hands the url to its s3 client as the
+  # endpoint, which an sdk only takes as http
+  scheme: http
+  alias: SEAWEEDFS
+  alt_alias: DOKKU_SEAWEEDFS
+
+  # the access key and the secret key of the account in the userinfo, and the
+  # bucket in the path, which s3 addresses buckets by on a host of its own
+  dsn: "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}/{{ .Database }}"
+
+  # the s3 port answers a few seconds before the filer it keeps buckets in is
+  # ready, so every command that talks to the gateway waits for it as well
+  wait: native
+
+  secrets:
+    password:
+      file: PASSWORD
+      length: 32
+      env: SERVICE_PASSWORD
+
+      # the identity the service was created with is kept in a file the
+      # gateway reads, so that a service has an account from the moment it
+      # starts rather than none, which seaweedfs takes as every request being
+      # let in. The file is written again and the gateway reloads it, which it
+      # does without a restart
+      change:
+        exec: ["dokku-seaweedfs", "change-password"]
+        env:
+          NEW_PASSWORD: "{{ .NewSecret }}"
+
+    # the admin ui's login, which apps are never handed. Read as the admin ui
+    # starts, so a new one is a container made again
+    root_password:
+      file: ROOTPASSWORD
+      length: 32
+      env: SERVICE_ROOT_PASSWORD
+      rebuild: true
+
+  # buckets are databases, named the way s3 names them rather than the way
+  # every other datastore names a database, since a bucket cannot have an
+  # underscore in its name
+  databases:
+    naming: s3-bucket
+
+    # beside the service, in an image dokku already ships that has the aws cli
+    # and python, sharing the service's network so the gateway and the filer
+    # are on the loopback interface. The bucket is made as the service's own
+    # account, and every user is given access to it
+    create:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-seaweedfs-accounts", "create-database"]
+      env:
+        SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+        SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+        SEAWEEDFS_DATABASE: "{{ .Args.database }}"
+        SEAWEEDFS_USERS: "{{ .Args.users }}"
+
+    # every object in the bucket goes with it, and every user loses access
+    destroy:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-seaweedfs-accounts", "destroy-database"]
+      env:
+        SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+        SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+        SEAWEEDFS_DATABASE: "{{ .Args.database }}"
+        SEAWEEDFS_USERS: "{{ .Args.users }}"
+
+  # users are s3 identities kept in the filer, which the gateway reloads as
+  # they change. The access key is the user's name. Each can read, write, list
+  # and tag the objects in every bucket the service holds, and set their acls,
+  # but cannot make or remove a bucket. anonymous is the identity seaweedfs
+  # gives unauthenticated requests, so it is never made as a user
+  users:
+    default: "{{ .ServiceName }}"
+    secret: password
+    reserved: [anonymous]
+    create:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-seaweedfs-accounts", "create-user"]
+      env:
+        SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+        SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+        SEAWEEDFS_USER: "{{ .Args.user }}"
+        SEAWEEDFS_DATABASES: "{{ .Args.databases }}"
+        SEAWEEDFS_NEW_PASSWORD: "{{ .NewSecret }}"
+    destroy:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-seaweedfs-accounts", "destroy-user"]
+      env:
+        SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+        SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+        SEAWEEDFS_USER: "{{ .Args.user }}"
+    change:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-seaweedfs-accounts", "change-user"]
+      env:
+        SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+        SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+        SEAWEEDFS_USER: "{{ .Args.user }}"
+        SEAWEEDFS_NEW_PASSWORD: "{{ .NewSecret }}"
+
+  hooks:
+    # the bucket named for the service, made once the service is up
+    post_create:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-seaweedfs-accounts", "create-database"]
+      env:
+        SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+        SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+        SEAWEEDFS_DATABASE: "{{ .Database }}"
+
+  # the admin ui, put behind the host's nginx the way graphite's grafana is
+  custom_commands:
+    nginx-expose:
+      # on the host, because what it produces is configuration for the host's
+      # own nginx. The script runs unprivileged and hands the finished vhost to
+      # the privileged helper, which is the only part that is granted root.
+      mode: host
+      description: expose the {{.Title}} service's admin ui via an nginx vhost
+      documentation: |
+        expose the {{.Title}} service's admin ui via an nginx vhost
+        > NOTE: with no domain, the admin ui answers to seaweedfs-<service>.<vhost> for every global vhost
+        dokku {{.Command "nginx-expose"}} lollipop
+        dokku {{.Command "nginx-expose"}} lollipop example.com
+      arguments:
+        - name: domain
+          description: a domain to expose the admin ui on, defaulting to the global vhosts
+          optional: true
+      exec:
+        - nginx-expose
+        # an absent domain renders empty and is dropped, so the script sees no
+        # argument at all rather than an empty one
+        - "{{ .Args.domain }}"
+      env:
+        SEAWEEDFS_SERVICE: "{{ .ServiceName }}"
+        SEAWEEDFS_CONTAINER: "{{ .ContainerName }}"
+        SEAWEEDFS_ADMIN_PORT: "{{ .Port.admin }}"
+
+    nginx-unexpose:
+      mode: host
+      description: unexpose the {{.Title}} service's admin ui
+      documentation: |
+        unexpose the {{.Title}} service's admin ui
+        dokku {{.Command "nginx-unexpose"}} lollipop
+      exec:
+        - nginx-unexpose
+      env:
+        SEAWEEDFS_SERVICE: "{{ .ServiceName }}"
+
+  # s3 is reached over http rather than with a client, so there is nothing to
+  # connect with. Each of these runs beside the service for the reason the
+  # accounts are made there, as the service's own account, which can reach
+  # every bucket. The objects of a bucket are copied out through s3 rather than
+  # from the data directory, so a dump is a bucket's objects alone and can be
+  # imported into any service
+  commands:
+    export:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-seaweedfs-data", "export"]
+      env:
+        SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+        SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+        SEAWEEDFS_DATABASE: "{{ .Database }}"
+
+      # every bucket the server holds, including the ones an app made for
+      # itself, each a directory of its own in the archive
+      all_databases:
+        mode: sidecar
+        image: dokku/s3backup:0.20.0
+        exec: ["dokku-seaweedfs-data", "export"]
+        env:
+          SEAWEEDFS_ALL_DATABASES: "true"
+          SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+          SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+          SEAWEEDFS_DATABASE: "{{ .Database }}"
+
+    # the archive is read in full and its objects put in a bucket of their own
+    # before the one named is touched, so an archive that cannot be read or
+    # uploaded replaces nothing
+    import:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      stdin: true
+      exec: ["dokku-seaweedfs-data", "import"]
+      env:
+        SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+        SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+        SEAWEEDFS_DATABASE: "{{ .Database }}"
+
+      # each bucket in the archive replaces the one of the same name, which is
+      # made when the server has none, and the buckets the archive does not
+      # hold are left alone
+      all_databases:
+        mode: sidecar
+        image: dokku/s3backup:0.20.0
+        stdin: true
+        exec: ["dokku-seaweedfs-data", "import"]
+        env:
+          SEAWEEDFS_ALL_DATABASES: "true"
+          SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+          SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+          SEAWEEDFS_DATABASE: "{{ .Database }}"
+
+    # every object in the bucket is deleted, and the bucket is kept
+    reset:
+      mode: sidecar
+      image: dokku/s3backup:0.20.0
+      exec: ["dokku-seaweedfs-data", "reset"]
+      env:
+        SEAWEEDFS_ACCESS_KEY: "{{ .DefaultUsername }}"
+        SEAWEEDFS_SECRET_KEY: "{{ .Secret.password }}"
+        SEAWEEDFS_DATABASE: "{{ .Database }}"
+
+  # written the way a command's documentation is: every sentence ends in a
+  # period, since prose lines run together, and inline code is quoted
+  documentation:
+    - title: Connecting a client
+      body: |
+        a linked app is given an 'http://' url with an access key and a secret key in place of a user and a password, and a bucket in place of a database.
+        hand an s3 client the url's scheme, host and port as its endpoint, the access key and secret key as its credentials, and the path as the bucket.
+        buckets are addressed in the path rather than in the host name, so set the client to path style addressing.
+        the region is not checked, so any region the client asks for is taken.
+
+    - title: Buckets and users
+      body: |
+        each bucket is a database, and the service is created with one named after it, made lowercase and with '_' and '.' replaced by '-', since s3 refuses either in a bucket name.
+        a service whose bucket name s3 would refuse, such as one shorter than three characters, cannot be created.
+        the account a service is created with is an administrator, and may make buckets of its own beside the ones the service holds.
+        a user made in the service can read, write, list and tag the objects in every bucket the service holds, but cannot make or remove a bucket:
+        dokku {{.Command "create-database"}} lollipop paintshop
+        dokku {{.Command "create-user"}} lollipop painter
+        dokku {{.Command "link"}} lollipop playground --database paintshop --user painter
+
+    - title: The admin ui
+      body: |
+        every service runs seaweedfs's admin ui, which logs in as 'admin' with the root password and is never handed to an app.
+        put it behind a vhost of the host's nginx, which answers to 'seaweedfs-<service>.<vhost>' for every global vhost when no domain is given:
+        dokku {{.Command "nginx-expose"}} lollipop
+        the root password is read as the admin ui starts, so changing it makes the container again.
+        the master, the volume server and the filer take no credentials, so they only listen inside the container.
+        usage reporting is turned off.
+
+    - title: What an export holds
+      body: |
+        an export is a tar archive of the objects in the bucket, each at its key.
+        what an object was uploaded with besides its contents, such as its content type, tags and acl, is not kept, and the content type is guessed from its key on import.
+        the users and their keys are not exported, since they belong to the service rather than to a bucket.
+        an import reads the whole archive and uploads it into a bucket of its own before it replaces the one named, so an archive that cannot be read or uploaded leaves the bucket as it was.
+        dokku {{.Command "export"}} lollipop > data.tar
+        dokku {{.Command "import"}} lollipop < data.tar

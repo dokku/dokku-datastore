@@ -45,16 +45,28 @@ func TestSudoersFileIsOwnedByRoot(t *testing.T) {
 	}
 }
 
-// Graphite is the only datastore that ships a privileged script. Its sudoers
-// file grants that script and nothing else, and every line has to keep the
-// shape sudo-rs accepts.
+// privilegedDatastores are the datastores that ship a privileged script, each
+// the nginx helper that puts the web ui it runs behind the host's nginx
+var privilegedDatastores = []string{"graphite", "seaweedfs"}
+
+// Graphite and seaweedfs are the only datastores that ship a privileged script.
+// Each one's sudoers file grants that script and nothing else, and every line
+// has to keep the shape sudo-rs accepts.
 func TestSudoersGrantsAPrivilegedScript(t *testing.T) {
-	graphite, ok := service.Datastores["graphite"]
+	for _, name := range privilegedDatastores {
+		t.Run(name, func(t *testing.T) {
+			testSudoersGrantsAPrivilegedScript(t, name)
+		})
+	}
+}
+
+func testSudoersGrantsAPrivilegedScript(t *testing.T, name string) {
+	datastore, ok := service.Datastores[name]
 	if !ok {
-		t.Fatal("expected graphite to be registered")
+		t.Fatalf("expected %s to be registered", name)
 	}
 
-	contents := SudoersContents(graphite)
+	contents := SudoersContents(datastore)
 	lines := strings.Split(strings.TrimSpace(contents), "\n")
 	if len(lines) != 1 {
 		t.Fatalf("expected one privileged script, got %d lines: %q", len(lines), contents)
@@ -75,7 +87,7 @@ func TestSudoersGrantsAPrivilegedScript(t *testing.T) {
 	}
 
 	// scheduled backups no longer go through a helper run as root
-	if strings.Contains(contents, "dokku-graphite-cron") {
+	if strings.Contains(contents, "dokku-"+name+"-cron") {
 		t.Error("expected the cron helper not to be granted")
 	}
 
@@ -86,7 +98,7 @@ func TestSudoersGrantsAPrivilegedScript(t *testing.T) {
 		t.Error("the sudoers file must not grant unrestricted access")
 	}
 
-	if !strings.Contains(contents, "NOPASSWD:/usr/local/bin/dokku-graphite-nginx\n") {
+	if !strings.Contains(contents, "NOPASSWD:/usr/local/bin/dokku-"+name+"-nginx\n") {
 		t.Error("expected the nginx helper to be granted")
 	}
 }
@@ -94,19 +106,27 @@ func TestSudoersGrantsAPrivilegedScript(t *testing.T) {
 // The script has to belong to root and live somewhere the dokku user cannot
 // write, because the sudoers rule names it with no constraint on its arguments.
 func TestPrivilegedFileIsOwnedByRoot(t *testing.T) {
-	graphite, ok := service.Datastores["graphite"]
+	for _, name := range privilegedDatastores {
+		t.Run(name, func(t *testing.T) {
+			testPrivilegedFileIsOwnedByRoot(t, name)
+		})
+	}
+}
+
+func testPrivilegedFileIsOwnedByRoot(t *testing.T, name string) {
+	datastore, ok := service.Datastores[name]
 	if !ok {
-		t.Fatal("expected graphite to be registered")
+		t.Fatalf("expected %s to be registered", name)
 	}
 
-	files := PrivilegedFiles(graphite)
+	files := PrivilegedFiles(datastore)
 	if len(files) != 1 {
 		t.Fatalf("expected one privileged script, got %d", len(files))
 	}
 
 	file := files[0]
-	if file.Filename != "/usr/local/bin/dokku-graphite-nginx" {
-		t.Errorf("expected /usr/local/bin/dokku-graphite-nginx, got %s", file.Filename)
+	if expected := "/usr/local/bin/dokku-" + name + "-nginx"; file.Filename != expected {
+		t.Errorf("expected %s, got %s", expected, file.Filename)
 	}
 
 	if file.Username != "root" || file.GroupName != "root" {
@@ -130,25 +150,33 @@ func TestPrivilegedFileIsOwnedByRoot(t *testing.T) {
 // The path is written by Go and invoked by bash, so the two derivations have to
 // be pinned against each other rather than each restating a literal.
 func TestTheScriptCallsTheHelperTheInstallWrites(t *testing.T) {
-	graphite, ok := service.Datastores["graphite"]
+	for _, name := range privilegedDatastores {
+		t.Run(name, func(t *testing.T) {
+			testTheScriptCallsTheHelperTheInstallWrites(t, name)
+		})
+	}
+}
+
+func testTheScriptCallsTheHelperTheInstallWrites(t *testing.T, name string) {
+	datastore, ok := service.Datastores[name]
 	if !ok {
-		t.Fatal("expected graphite to be registered")
+		t.Fatalf("expected %s to be registered", name)
 	}
 
-	files := PrivilegedFiles(graphite)
+	files := PrivilegedFiles(datastore)
 	if len(files) != 1 {
 		t.Fatalf("expected one privileged script, got %d", len(files))
 	}
 
 	installed := files[0].Filename
-	for _, name := range []string{"nginx-expose", "nginx-unexpose"} {
-		script, ok := graphite.Definition.Scripts[name]
+	for _, script := range []string{"nginx-expose", "nginx-unexpose"} {
+		contents, ok := datastore.Definition.Scripts[script]
 		if !ok {
-			t.Fatalf("expected graphite to ship %s", name)
+			t.Fatalf("expected %s to ship %s", name, script)
 		}
 
-		if !strings.Contains(string(script), installed) {
-			t.Errorf("expected %s to call %s", name, installed)
+		if !strings.Contains(string(contents), installed) {
+			t.Errorf("expected %s to call %s", script, installed)
 		}
 	}
 }

@@ -1551,7 +1551,7 @@ dokku {{.Command "create-database"}} lollipop paintshop
 {{- if .Users}}
 every user the service holds is given access to it.
 {{- end}}
-a database name may only contain lowercase letters, digits and '_', start with a letter or '_', and be at most 32 characters long.
+a database name may only {{.DatabaseNameRule}}.
 link an app to it with the '--database' flag
 dokku {{.Command "link"}} lollipop playground --database paintshop`
 }

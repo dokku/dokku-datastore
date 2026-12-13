@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,13 +28,6 @@ const LinkDatabaseProperty = "link-database"
 // other than the service's own, which account that is, for the same reason
 // LinkDatabaseProperty records the database.
 const LinkUserProperty = "link-user"
-
-// accountNamePattern is what a database or account made in a service may be
-// called. It is written into statements and urls without being escaped, so it
-// is held to what every datastore takes as an identifier as it is, and to the
-// shortest limit among them, which is mysql's thirty two characters for an
-// account.
-var accountNamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,31}$`)
 
 // Account is the database and user a link or a command addresses. An empty
 // field is the service's own.
@@ -83,18 +75,19 @@ func (s *Datastore) DefaultUsername(serviceName string) string {
 // CreatedDatabases are the databases made in a service beside the one named
 // for it, sorted
 func CreatedDatabases(s *Datastore, serviceName string) []string {
-	return recordedNames(Folders(s, serviceName).Databases)
+	return recordedNames(Folders(s, serviceName).Databases, s.Definition.Dokku.Databases.NamingRule().Valid)
 }
 
 // CreatedUsers are the accounts made in a service beside its own, sorted
 func CreatedUsers(s *Datastore, serviceName string) []string {
-	return recordedNames(Folders(s, serviceName).Auth)
+	return recordedNames(Folders(s, serviceName).Auth, definition.IsIdentifier)
 }
 
 // recordedNames are the names a record directory holds a file for, sorted. A
 // file the tool did not write, such as one a rename left behind, is passed
-// over rather than handed to a datastore as a name.
-func recordedNames(directory string) []string {
+// over rather than handed to a datastore as a name, which is any name valid
+// does not take.
+func recordedNames(directory string, valid func(string) bool) []string {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return []string{}
@@ -102,7 +95,7 @@ func recordedNames(directory string) []string {
 
 	names := []string{}
 	for _, entry := range entries {
-		if entry.Type().IsRegular() && accountNamePattern.MatchString(entry.Name()) {
+		if entry.Type().IsRegular() && valid(entry.Name()) {
 			names = append(names, entry.Name())
 		}
 	}
@@ -169,7 +162,7 @@ func UserPassword(s *Datastore, serviceName string, user string) string {
 		return s.SecretValue(serviceName, users.Secret)
 	}
 
-	if !accountNamePattern.MatchString(user) {
+	if !definition.IsIdentifier(user) {
 		return ""
 	}
 
@@ -213,8 +206,8 @@ func ValidateNewDatabase(s *Datastore, serviceName string, name string) error {
 		return fmt.Errorf("%s does not support creating databases", s.Title())
 	}
 
-	if !accountNamePattern.MatchString(name) {
-		return fmt.Errorf("invalid database name %s, it may only contain lowercase letters, digits and '_', start with a letter or '_', and be at most 32 characters long", name)
+	if naming := s.Definition.Dokku.Databases.NamingRule(); !naming.Valid(name) {
+		return fmt.Errorf("invalid database name %s, it may only %s", name, naming.Rule())
 	}
 
 	for _, reserved := range s.Definition.Dokku.ReservedNames {
@@ -238,7 +231,7 @@ func ValidateNewUser(s *Datastore, serviceName string, name string) error {
 		return fmt.Errorf("%s does not support creating users", s.Title())
 	}
 
-	if !accountNamePattern.MatchString(name) {
+	if !definition.IsIdentifier(name) {
 		return fmt.Errorf("invalid user name %s, it may only contain lowercase letters, digits and '_', start with a letter or '_', and be at most 32 characters long", name)
 	}
 

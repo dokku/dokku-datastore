@@ -274,13 +274,20 @@ teardown_file() {
   # service this file creates has a hyphen in its name for exactly this reason
   [[ "$SERVICE" == *-* ]] || skip "$SERVICE has no hyphen to replace"
 
+  # a datastore whose databases are s3 buckets keeps the hyphen, which a bucket
+  # name takes, and replaces the underscore, which it does not
+  local expected="${SERVICE//-/_}"
+  if grep -q '^    naming: s3-bucket$' "$DEFINITION_ROOT/docker-compose.yml"; then
+    expected="${SERVICE//_/-}"
+  fi
+
   run cat "$(service_root)/DATABASE_NAME"
   assert_success
-  assert_output "${SERVICE//-/_}"
+  assert_output "$expected"
 
   run --separate-stderr "$BIN" info "$PLUGIN" "$SERVICE" --database-name
   assert_success
-  assert_output "${SERVICE//-/_}"
+  assert_output "$expected"
 }
 
 @test "($DEFINITION) a service with no recorded database name is given one" {

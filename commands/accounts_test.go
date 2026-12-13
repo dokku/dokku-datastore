@@ -44,6 +44,7 @@ func TestAccountFlagsAreDocumentedWhereTheyAreTaken(t *testing.T) {
 		"memcached":  {},
 		"valkey":     {database: true, user: true},
 		"cassandra":  {database: true, user: true, dumpsDatabase: true},
+		"seaweedfs":  {database: true, user: true, dumpsDatabase: true},
 
 		"artemis":    {user: true},
 		"kafka":      {user: true},

@@ -1561,6 +1561,24 @@ func (e reservedServiceNameError) Is(target error) bool {
 	return target == ErrReservedServiceName
 }
 
+// invalidServiceDatabaseError names a refused service whose database, named
+// after it, would be one its datastore cannot hold, such as an s3 bucket that is
+// shorter than three characters
+type invalidServiceDatabaseError struct {
+	serviceName  string
+	databaseName string
+	title        string
+	rule         string
+}
+
+func (e invalidServiceDatabaseError) Error() string {
+	return fmt.Sprintf("service name %s would create the database %s, which %s cannot hold. A database name may only %s", e.serviceName, e.databaseName, e.title, e.rule)
+}
+
+func (e invalidServiceDatabaseError) Is(target error) bool {
+	return target == ErrReservedServiceName
+}
+
 // reservedServiceAccountError names the refused service, the account it would
 // be created with and every prefix the datastore reserves
 type reservedServiceAccountError struct {
@@ -1587,7 +1605,12 @@ func (e reservedServiceAccountError) Is(target error) bool {
 // could never be used. Only a new service is checked: one that already has such
 // a name keeps working.
 func CheckReservedServiceName(d definition.Definition, serviceName string) error {
-	databaseName := SanitizeDatabaseName(serviceName)
+	naming := d.Dokku.Databases.NamingRule()
+	databaseName := naming.Sanitize(serviceName)
+	if d.Dokku.Databases.Makes() && !naming.Valid(databaseName) {
+		return invalidServiceDatabaseError{serviceName: serviceName, databaseName: databaseName, title: d.Dokku.Title, rule: naming.Rule()}
+	}
+
 	for _, reserved := range d.Dokku.ReservedNames {
 		if !strings.EqualFold(reserved, serviceName) && !strings.EqualFold(reserved, databaseName) {
 			continue
@@ -1630,17 +1653,19 @@ type WriteDatabaseNameInput struct {
 	ServiceName string
 }
 
-// SanitizeDatabaseName is the database name a new service is given. Some
-// datastores refuse special characters in a database name, so they are
-// normalised out the way the bash plugins' write_database_name did
+// SanitizeDatabaseName is the database name a new service is given under the
+// default naming. Some datastores refuse special characters in a database
+// name, so they are normalised out the way the bash plugins'
+// write_database_name did
 func SanitizeDatabaseName(serviceName string) string {
-	sanitizedDatabaseName := strings.ReplaceAll(serviceName, ".", "_")
-	return strings.ReplaceAll(sanitizedDatabaseName, "-", "_")
+	return definition.DatabaseNaming("").Sanitize(serviceName)
 }
 
-// WriteDatabaseName writes the database name to the service
+// WriteDatabaseName writes the database name to the service, sanitized the way
+// its datastore names databases
 func WriteDatabaseName(input WriteDatabaseNameInput) error {
-	return writeDatabaseNameFile(input.Datastore, input.ServiceName, SanitizeDatabaseName(input.ServiceName))
+	naming := input.Datastore.Definition.Dokku.Databases.NamingRule()
+	return writeDatabaseNameFile(input.Datastore, input.ServiceName, naming.Sanitize(input.ServiceName))
 }
 
 // DatabaseName reads the database name a service recorded. A service with no
