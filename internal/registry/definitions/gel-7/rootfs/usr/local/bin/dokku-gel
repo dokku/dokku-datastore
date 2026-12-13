@@ -195,10 +195,17 @@ reset() {
   query "$BRANCH" <<<"reset schema to initial;"
 }
 
+# the dump is written to a file and then printed, since a dump gel writes
+# straight to a pipe now and then loses its last block while still exiting 0
 export_branch() {
+  local dir
   require BRANCH
   wait_for_server
-  admin "$BRANCH" dump -
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+
+  admin "$BRANCH" dump "$dir/export.dump" >&2
+  cat "$dir/export.dump"
 }
 
 # a dump of each branch, named after it, in a tar. The dump gel makes of every
