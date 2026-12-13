@@ -54,7 +54,13 @@ dokku-seaweedfs configure || fail "unable to write the settings the service star
 # the master, volume server and filer take no credentials, so they listen on
 # the loopback interface alone, and only the s3 gateway binds the network. The
 # iceberg and lance catalogs the gateway would also serve are left off, and so
-# is the usage report
+# is the usage report.
+#
+# The master is the only one there is, which it is told, or each time it starts
+# it holds every write back for an election it has no one to hold. The volume
+# server shuts down as it is stopped rather than first waiting for other
+# servers to stop sending it writes, since there are none, and a wait as long
+# as the time docker allows a stop has it killed before it closes its volumes
 exec /entrypoint.sh server \
   -dir="$DATA" \
   -master.dir="$DATA" \
@@ -66,4 +72,6 @@ exec /entrypoint.sh server \
   -s3.port.iceberg=0 \
   -s3.port.lance=0 \
   -master.telemetry=false \
+  -master.peers=none \
+  -volume.preStopSeconds=0 \
   "$@"

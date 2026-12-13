@@ -4259,3 +4259,24 @@ func TestOpensearchStartsWithOnlyThePluginsItRuns(t *testing.T) {
 		}
 	}
 }
+
+// a service runs one master and one volume server, so neither waits on peers it
+// does not have: the master as it starts, holding every write back, and the
+// volume server as it stops, for longer than docker allows a stop. Nor does the
+// master grow volumes for servers it does not have
+func TestSeaweedFSRunsAsASingleServer(t *testing.T) {
+	seaweedfs := seaweedfsDefinition(t)
+
+	start := string(seaweedfs.Rootfs["usr/local/bin/dokku-seaweedfs-start"])
+	for _, flag := range []string{"-master.peers=none", "-volume.preStopSeconds=0"} {
+		if !strings.Contains(start, flag) {
+			t.Errorf("expected the start script to run weed with %s", flag)
+		}
+	}
+
+	// the volume server has few slots on a disk with little room left, which
+	// seven volumes grown for each bucket would use up after a bucket or two
+	if got := seaweedfs.Service.Environment["WEED_MASTER_VOLUME_GROWTH_COPY_1"]; got != "1" {
+		t.Errorf("expected the master to grow one volume at a time, got %q", got)
+	}
+}

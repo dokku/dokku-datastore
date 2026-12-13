@@ -30,6 +30,12 @@ services:
       # the data directory is, so it is named here to follow a moved volume
       WEED_LEVELDB2_DIR: "{{ .Target.data }}/filerldb2"
 
+      # the volume server has a slot for each gigabyte the disk has free, and
+      # the master grows seven volumes at once for each bucket, so a disk with
+      # little room left is out of slots after a bucket or two and every write
+      # to a newer one fails. One at a time, as weed mini does
+      WEED_MASTER_VOLUME_GROWTH_COPY_1: "1"
+
     volumes:
       - type: bind
         source: "{{ .HostRoot }}/data"
