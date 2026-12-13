@@ -165,6 +165,14 @@ func WaitForService(ctx context.Context, input WaitForServiceInput) error {
 		return err
 	}
 
+	// the port and the datastore's own check share one timeout, since an
+	// operator who set one asked for the whole wait to be bounded by it
+	readyTimeout := DefaultReadyTimeout
+	if timeout > 0 {
+		readyTimeout = time.Duration(timeout) * time.Second
+	}
+	deadline := time.Now().Add(readyTimeout)
+
 	arguments := WaitArgs(WaitArgsInput{
 		ContainerName: service.ContainerName(input.Datastore, input.ServiceName),
 		Host: service.ContainerIP(ctx, service.ContainerIPInput{
@@ -181,6 +189,11 @@ func WaitForService(ctx context.Context, input WaitForServiceInput) error {
 		Command: common.DockerBin(),
 		Args:    arguments,
 	})
+	if err == nil && input.Datastore.HasReadyCheck() {
+		err = waitUntilReady(ctx, deadline, ReadyInterval, func() error {
+			return input.Datastore.RunReady(ctx, input.ServiceName)
+		})
+	}
 	if err == nil {
 		return nil
 	}
@@ -197,6 +210,37 @@ func WaitForService(ctx context.Context, input WaitForServiceInput) error {
 	input.Logger.Header1(fmt.Sprintf("End of %s container output", input.ServiceName)) //nolint:errcheck
 
 	return fmt.Errorf("service %s did not become ready: %w", input.ServiceName, err)
+}
+
+// DefaultReadyTimeout bounds the datastore's own readiness check when no wait
+// timeout was resolved, which leaves the port's probe to its own default.
+const DefaultReadyTimeout = 60 * time.Second
+
+// ReadyInterval is how long a readiness check that did not pass is left before
+// it is asked again.
+const ReadyInterval = 500 * time.Millisecond
+
+// waitUntilReady asks check until it passes, or until asking again would go
+// past the deadline, when what it last said is returned. It is asked at least
+// once, however late, since a port that took the whole timeout to answer may
+// still belong to a datastore that is ready.
+func waitUntilReady(ctx context.Context, deadline time.Time, interval time.Duration, check func() error) error {
+	for {
+		err := check()
+		if err == nil {
+			return nil
+		}
+
+		if time.Now().Add(interval).After(deadline) {
+			return fmt.Errorf("its readiness check did not pass: %w", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
 }
 
 // WaitAfterImport blocks until a service answers again after an import that

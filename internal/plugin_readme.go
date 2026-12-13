@@ -335,6 +335,7 @@ func readmeUsage(input ReadmeInput) ([]string, error) {
 	sections = append(sections, readmeMigrations(input.Data)...)
 	sections = append(sections, readmeReservedNames(input.Data)...)
 	sections = append(sections, readmeReservedPrefixes(input.Data)...)
+	sections = append(sections, readmeLicense(input.Data)...)
 
 	definitionSections, err := readmeDefinitionSections(input.Data)
 	if err != nil {
@@ -791,6 +792,24 @@ func readmeReservedPrefixes(data DocumentationData) []string {
 			"So that no account is made that could never be used, `dokku %s` refuses such a name, and `dokku %s` and `dokku %s` refuse a service whose own account, which is named after it, would have one. "+
 			"A service that already has such a name is not affected.", data.Title, strings.Join(prefixes, ", "), data.Command("create-user"), data.Command("create"), data.Command("clone")),
 	}
+}
+
+// readmeLicense says what terms the datastore's image runs under, for an image
+// that will not start until they are accepted, and that creating a service
+// accepts them
+func readmeLicense(data DocumentationData) []string {
+	if data.License == nil {
+		return nil
+	}
+
+	paragraph := fmt.Sprintf("The %s image runs under the [%s](%s), and will not start until it is accepted. "+
+		"`dokku %s` accepts it on your behalf, and says so each time a service is made, as do `dokku %s` and a restore from a backup. "+
+		"Do not create a service unless the terms allow your use of it.", data.Title, data.License.Name, data.License.URL, data.Command("create"), data.Command("clone"))
+	if notice := strings.Join(strings.Fields(data.License.Notice), " "); notice != "" {
+		paragraph += " " + notice
+	}
+
+	return []string{"### Image license", paragraph}
 }
 
 // readmeDefinitionSections are the sections a datastore's definitions add, for

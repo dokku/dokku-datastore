@@ -179,6 +179,11 @@ type DocumentationData struct {
 	// Users is whether a service can be given users beside its own, which an
 	// app can be linked as
 	Users bool
+
+	// License is the terms the datastore's image runs under, which creating a
+	// service accepts, as its newest definition declares them. Nil for a
+	// datastore whose image asks for nothing.
+	License *definition.License
 }
 
 // Command is one of the datastore's commands as dokku is asked for it, which
@@ -297,7 +302,22 @@ func NewDocumentationData(input DocumentationDataInput) DocumentationData {
 
 		DatabaseNameRule: databases.NamingRule().Rule(),
 		Users:            input.Datastore.SupportsUsers(),
+
+		License: documentedLicense(input.Datastore),
 	}
+}
+
+// documentedLicense is the license the newest of a datastore's definitions to
+// declare one runs under, which is the one a new service accepts
+func documentedLicense(datastore *service.Datastore) *definition.License {
+	var license *definition.License
+	for _, found := range datastore.Definitions() {
+		if found.Dokku.License != nil {
+			license = found.Dokku.License
+		}
+	}
+
+	return license
 }
 
 // documentedSecret is one of the secrets a datastore's services keep, as its

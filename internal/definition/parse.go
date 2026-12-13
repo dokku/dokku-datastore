@@ -146,6 +146,20 @@ func validate(input ParseInput, serviceKey string, service composeService, defin
 		}
 	}
 
+	if license := definition.Dokku.License; license != nil {
+		for _, required := range []struct {
+			field string
+			value string
+		}{
+			{"name", license.Name},
+			{"url", license.URL},
+		} {
+			if strings.TrimSpace(required.value) == "" {
+				return fail("x-dokku.license.%s is required", required.field)
+			}
+		}
+	}
+
 	if jdbc := definition.Dokku.JDBC; jdbc != nil {
 		for _, required := range []struct {
 			field string
@@ -265,10 +279,17 @@ func validate(input ParseInput, serviceKey string, service composeService, defin
 		}
 	}
 
-	// a config is seeded once and never rewritten, so a target baked into one
-	// would go on naming the old path after the service moved the volume
+	// a config seeded once and never rewritten would go on naming the old path
+	// after the service moved the volume, so only one written again each time
+	// the container is made, which a move makes it, may name a target
+	seededOnce := map[string]bool{}
+	for _, entry := range definition.Service.Configs {
+		if !entry.Rewrite {
+			seededOnce[entry.Source] = true
+		}
+	}
 	for name, config := range definition.Configs {
-		if strings.Contains(config.Content, ".Target") {
+		if seededOnce[name] && strings.Contains(config.Content, ".Target") {
 			return fail("config %q names a volume target, which would go stale once the file is seeded", name)
 		}
 	}
@@ -633,6 +654,16 @@ func validate(input ParseInput, serviceKey string, service composeService, defin
 		}
 	}
 
+	// the readiness check runs against a service that is starting, so one that
+	// stopped it, or ran somewhere that cannot reach it, could never pass
+	if ready := definition.Dokku.Hooks.Ready; ready != nil {
+		switch ready.Mode {
+		case "", ModeService, ModeSidecar:
+		default:
+			return fail("hooks.ready runs in mode %q, but it can only run in the service's container or beside it", ready.Mode)
+		}
+	}
+
 	// an entrypoint belongs to a container started for the command. One exec'd
 	// into the running service, or run on the host, has none to replace, so the
 	// setting would do nothing. Hooks and upgrade steps are left out: they
@@ -942,6 +973,10 @@ func allCommands(definition Definition) map[string]Command {
 
 	if definition.Dokku.Hooks.PostCreate != nil {
 		commands["hooks.post_create"] = *definition.Dokku.Hooks.PostCreate
+	}
+
+	if definition.Dokku.Hooks.Ready != nil {
+		commands["hooks.ready"] = *definition.Dokku.Hooks.Ready
 	}
 
 	// the every-database forms are commands of their own, checked and rendered

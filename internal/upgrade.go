@@ -344,6 +344,12 @@ func UpgradeService(ctx context.Context, input UpgradeServiceInput) error {
 		}
 	}
 
+	// a service already running under the license accepted it when it was made,
+	// so only one moved onto a license it did not run under is told of it
+	if LicenseChanges(input.Datastore.Definition, target.Definition) {
+		noticeLicense(input.Logger, LicenseNotice(target.Definition, "upgrading", input.ServiceName))
+	}
+
 	input.Logger.Header2(fmt.Sprintf("Upgrading %s to %s", input.ServiceName, taggedImage)) //nolint:errcheck
 	placement := upgradePlacement{
 		Image:        image,

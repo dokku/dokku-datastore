@@ -284,6 +284,11 @@ func CreateService(ctx context.Context, input CreateServiceInput) error {
 		return fmt.Errorf("service %s already exists", input.ServiceName)
 	}
 
+	// once nothing is left to refuse the service, and before the image the
+	// license covers is pulled. A clone or a restore makes a service too, and is
+	// told the same
+	noticeLicense(input.Logger, LicenseNotice(input.Datastore.Definition, "creating", input.ServiceName))
+
 	// check if the image exists
 	taggedImage, err := service.ImageForService(service.ImageForServiceInput{
 		ImageOverride:        input.Image,

@@ -418,6 +418,9 @@ func (c *CreateCommand) Usage() string {
 func (c *CreateCommand) Documentation() string {
 	return `create a {{.CommandPrefix}} service named lollipop
 dokku {{.Command "create"}} lollipop
+{{- if .License}}
+> NOTE: the {{.Title}} image runs under the {{.License.Name}}, which creating a service accepts on your behalf. read it at {{.License.URL}} before creating one.
+{{- end}}
 you can also specify the image and image version to use for the service.
 it *must* be compatible with the {{.Image}} image.
 dokku {{.Command "create"}} lollipop --image "{{.Image}}" --image-version "{{.ImageVersion}}"
