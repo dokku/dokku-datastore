@@ -213,6 +213,12 @@ func TestParseRejects(t *testing.T) {
 			expected: `config "thing_conf" names a volume target`,
 		},
 		{
+			// rewritten for one entry, but still seeded once for the other
+			name:     "a config naming a volume target that one entry only seeds",
+			compose:  withConfigEntry(validCompose, "      - source: thing_conf\n        target: /data/thing.conf\n        rewrite: true\n      - source: thing_conf\n        target: /data/other.conf\n") + "      dir = {{ .Target.data }}\n",
+			expected: `config "thing_conf" names a volume target`,
+		},
+		{
 			name:     "a wait naming a port that does not exist",
 			compose:  strings.Replace(validCompose, "  wait: native", "  wait: nonsense", 1),
 			expected: "which is not declared",
@@ -412,6 +418,69 @@ func TestParseReadsJDBC(t *testing.T) {
 	}
 	if parsed.Dokku.JDBC == nil || *parsed.Dokku.JDBC != expected {
 		t.Errorf("expected %+v, got %+v", expected, parsed.Dokku.JDBC)
+	}
+}
+
+// A readiness check runs against a service that is starting, so one that would
+// stop it, or run on the host, is refused.
+func TestParseChecksTheReadinessCheck(t *testing.T) {
+	for mode, allowed := range map[string]bool{"": true, "service": true, "sidecar": true, "offline": false, "host": false} {
+		t.Run("mode "+mode, func(t *testing.T) {
+			parsed, err := parseCompose(t, validCompose+"  hooks:\n    ready:\n      mode: \""+mode+"\"\n      exec: [thing-ready]\n")
+			if allowed && err != nil {
+				t.Fatalf("expected a readiness check in mode %q, got %s", mode, err)
+			}
+			if !allowed && (err == nil || !strings.Contains(err.Error(), "hooks.ready runs in mode")) {
+				t.Fatalf("expected a readiness check in mode %q to be refused, got %v", mode, err)
+			}
+			if allowed && (parsed.Dokku.Hooks.Ready == nil || parsed.Dokku.Hooks.Ready.Exec[0] != "thing-ready") {
+				t.Errorf("expected the readiness check to be read, got %+v", parsed.Dokku.Hooks.Ready)
+			}
+		})
+	}
+}
+
+func TestParseReadsALicense(t *testing.T) {
+	parsed, err := parseCompose(t, validCompose)
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	if parsed.Dokku.License != nil {
+		t.Errorf("expected no license, got %+v", parsed.Dokku.License)
+	}
+
+	parsed, err = parseCompose(t, validCompose+"  license:\n    name: Thing EULA\n    url: https://thing.example/eula\n    notice: for things only\n")
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	expected := License{Name: "Thing EULA", URL: "https://thing.example/eula", Notice: "for things only"}
+	if parsed.Dokku.License == nil || *parsed.Dokku.License != expected {
+		t.Errorf("expected %+v, got %+v", expected, parsed.Dokku.License)
+	}
+}
+
+// a license the user cannot be pointed at is no notice at all, so one missing
+// its name or where to read it is refused when the binary is built
+func TestParseRejectsAnIncompleteLicense(t *testing.T) {
+	tests := []struct {
+		name     string
+		license  string
+		expected string
+	}{
+		{name: "no name", license: "    url: https://thing.example/eula\n", expected: "x-dokku.license.name is required"},
+		{name: "no url", license: "    name: Thing EULA\n", expected: "x-dokku.license.url is required"},
+		{name: "blank url", license: "    name: Thing EULA\n    url: \" \"\n", expected: "x-dokku.license.url is required"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := parseCompose(t, validCompose+"  license:\n"+test.license)
+			if err == nil || !strings.Contains(err.Error(), test.expected) {
+				t.Errorf("expected an error containing %q, got %v", test.expected, err)
+			}
+		})
 	}
 }
 
@@ -893,6 +962,17 @@ func TestParseReadsConfigs(t *testing.T) {
 
 	if entry.Mode != "0640" || entry.UID != "1001" || entry.GID != "1001" {
 		t.Errorf("expected 0640 1001:1001, got %s %s:%s", entry.Mode, entry.UID, entry.GID)
+	}
+}
+
+// A config written again each time the container is made is rendered against
+// the volume's current target whenever it is, and moving a volume makes the
+// container again, so it may name one.
+func TestParseAllowsARewrittenConfigToNameATarget(t *testing.T) {
+	compose := withConfigEntry(validCompose, "      - source: thing_conf\n        target: /data/thing.conf\n        rewrite: true\n") + "      dir = {{ .Target.data }}\n"
+
+	if _, err := parseCompose(t, compose); err != nil {
+		t.Errorf("expected a rewritten config to name a target, got %s", err)
 	}
 }
 

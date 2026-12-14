@@ -638,6 +638,29 @@ dokku seaweedfs:export lollipop > data.tar
 dokku seaweedfs:import lollipop < data.tar
 ```
 
+## VerneMQ
+
+VerneMQ is an mqtt broker. A linked app is given an `mqtt://` url with its credentials in `VERNEMQ_URL`, on port 1883. Mqtt over websockets is served on port 8080, and the broker's `/health`, `/status.json` and `/metrics` on port 8888, which take no login. Every client logs in with an account, and every account may publish and subscribe to every topic. A service holds users beside its own.
+
+```shell
+dokku vernemq:create lollipop
+dokku vernemq:link lollipop playground
+```
+
+The `vernemq/vernemq` image runs under the VerneMQ EULA, and the broker will not start until it is accepted. It allows personal, non-commercial and experimental use only, which does not include production or pre-production, and any commercial use needs a paid subscription from Octavo Labs AG. Creating a service accepts it on your behalf, and `create` says so each time, as `clone` and a restore from a backup do, so do not create one unless its terms allow your use of it. Read it in full at <https://vernemq.com/end-user-license-agreement>.
+
+Every service is created with a self-signed certificate, and serves mqtt over tls on port 8883 beside the plain port. `certificate` prints the certificate, and one of your own is written over `certs/server.crt` and `certs/server.key` and served once the service is restarted.
+
+The passwords are kept in `config/auth/vmq.passwd`, as hashes, and the broker reads them again every second, so a new user or password is let in without a restart. The password is never handed to the broker's container. Erlang distribution and its port mapper only listen inside the container, since the node's cookie is the image's well known one.
+
+There is no export or import, since vernemq has no tool to dump what it holds, so a service cannot be cloned or backed up either. A reset deletes everything in the data directory with the service stopped, which is every retained message, offline message, session and subscription, and keeps the accounts. Retained messages are written to disk once a second, so one published in the second before the service stops is lost.
+
+`config/vernemq.conf` and `config/vm.args` are written each time the container is made, from what the service is set to, and settings of your own go in `config/conf.d/local.conf`, which is read after them and kept. Config options are flags of the erlang vm. With a service memory, leveldb is held to it, and otherwise vernemq gives leveldb its default share of the host's memory.
+
+```shell
+dokku vernemq:create lollipop --service-memory 512 --config-options "+S 2:2"
+```
+
 ## Graphite on grafana 13
 
 Graphite services are now made on `dokku/docker-grafana-graphite:13.2.4`, which runs grafana 13.2.4, graphite-web 1.2.1-pre2 and carbon 1.1.10 rather than grafana 6.4.4 and graphite 0.9. A service made before keeps running 6.4.4 until it is upgraded, the same as any service keeps the version it recorded.
@@ -743,6 +766,15 @@ dokku-datastore create redis lollipop --label traefik.enable=true --label com.ex
 
 A service is waited on with the `dokku/wait` probe until it answers on its port, after `create`, `clone`, `start`, `restart`, `upgrade` and `expose` and before an app's deploy starts it. The probe gave up after its own default of 30 seconds unless the definition said otherwise, and only elasticsearch did, at 60. On a slow host, or with an image that does more on its first boot, `create` failed with `ERROR: unable to connect` before the datastore was up, and nothing could raise the limit.
 
+A datastore that answers on its port before it can serve its clients declares `x-dokku.hooks.ready`, a command run inside the service's container, or beside it in `sidecar` mode, once the port answers. It is run again every half second until it succeeds, within the same timeout as the probe. Vernemq declares one, since it listens a second or so before it loads the plugin that logs clients in, and refuses every login until then.
+
+```yaml
+x-dokku:
+  hooks:
+    ready:
+      exec: ["sh", "-c", "thing-admin status | grep -q ready"]
+```
+
 A service may now name a timeout of its own, in seconds, through the `wait-timeout` property.
 
 ```shell
@@ -777,7 +809,7 @@ dokku redis:set --allow-restart lollipop memory 512
 
 ## Datastore memory
 
-The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch, opensearch, kafka, artemis, cassandra and neo4j heap. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
+The memory a datastore itself is told to use, in megabytes, is a setting of its own, apart from the container's memory limit: memcached's cache size, redis's and valkey's `maxmemory` and the elasticsearch, opensearch, kafka, artemis, cassandra and neo4j heap, and vernemq's leveldb. It is settable at `create`, `clone` and `upgrade` with `--service-memory`, changed with the `service-memory` property, cleared by giving no value, and reported by `info --service-memory`. An `upgrade` not passed it keeps what the service has, and a `clone` not passed it takes the source's. A datastore that cannot be told one refuses it.
 
 ```shell
 dokku-datastore create memcached lollipop --service-memory 256
@@ -785,7 +817,7 @@ dokku-datastore create memcached lollipop --service-memory 256
 # redis and valkey take the new maxmemory while they run, with no restart
 dokku redis:set lollipop service-memory 512
 
-# memcached, elasticsearch, opensearch, kafka, artemis, cassandra and neo4j read it when they start, so the container is built again
+# memcached, elasticsearch, opensearch, kafka, artemis, cassandra, neo4j and vernemq read it when they start, so the container is built again
 dokku memcached:set --allow-restart lollipop service-memory 512
 ```
 
@@ -1101,6 +1133,7 @@ How the data is deleted is up to each datastore:
 - meilisearch deletes every index, and typesense deletes every collection and alias. Both keep their api keys.
 - qdrant deletes every collection, with the aliases that point at it and the snapshots the server kept of it. The api key is kept.
 - seaweedfs deletes every object in the bucket, and keeps the bucket and the users.
+- vernemq deletes every retained message, offline message, session and subscription, keeping the accounts. The service is stopped while this happens.
 - etcd deletes every key, revokes every lease and compacts its history, so the values it deleted cannot be read back at an older revision. The root account is kept.
 - elasticmq deletes every queue and its messages, and the queues its configuration declares are made again, empty. The service is stopped while this happens.
 - rabbitmq deletes every vhost, which takes their queues and messages with them, and creates the service's vhost again. The accounts are kept.
@@ -1377,6 +1410,18 @@ A datastore whose server keeps the starts of some names for accounts of its own 
 dokku-datastore create documentdb pgcache
 ```
 
+## Image licenses
+
+A definition whose image will not start until its license is accepted, such as vernemq, accepts it itself and names the license in `x-dokku.license`, with its `name`, the `url` it is read at, and an optional `notice` of its terms. `create` says which license it accepts on the operator's behalf each time, as `clone` and a restore from a backup do, and so does an `upgrade` onto a definition naming a different license. The message is shown even with `--quiet`. The plugin readme and the docs of `create` name the license too. A test holds every definition that accepts a license in its environment or configs to naming it.
+
+```yaml
+x-dokku:
+  license:
+    name: Thing EULA
+    url: https://thing.example.com/eula
+    notice: It allows personal and non-commercial use only.
+```
+
 Only the databases a datastore uses for itself are reserved. A default database that works as a service's own, such as postgres' `postgres` or clickhouse's `default`, is not. A service that already has a reserved name is left as it is, and every command but `create` and `clone` works on it as before.
 
 ## Service passwords
@@ -1401,7 +1446,7 @@ dokku mysql:set lollipop root-password <new-root-password>
 dokku postgres:set --no-restart lollipop password <new-password>
 ```
 
-Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra, etcd, documentdb, gel and neo4j change the account in the datastore itself, redis and valkey are told the new password and have the `requirepass` line of their config file written over to match, and seaweedfs has the config file of its s3 gateway written over and reloads it. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, as seaweedfs is on a new root password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
+Each datastore takes a new password its own way, which its definition declares. Most are told it while they run: postgres, mysql, mariadb, mongo, rabbitmq, couchdb, omnisci, opensearch, kafka, artemis, cassandra, etcd, documentdb, gel and neo4j change the account in the datastore itself, redis and valkey are told the new password and have the `requirepass` line of their config file written over to match, seaweedfs has the config file of its s3 gateway written over and reloads it, and vernemq has its password file written over and reads it again. The rest only read it as they start, so changing it stops and starts the service, and `set` refuses to unless it is given `--allow-restart`: nats, meilisearch, qdrant, clickhouse and graphite are made again on the new password, as seaweedfs is on a new root password, and typesense has the `api-key` line of its config file written over with the service down. A password told to the datastore is only changed while the service is running, and one read as it starts starts a stopped service, the way `--allow-restart` does for every other setting.
 
 A linked app holding the service's url under any of the keys its link set has the password in those values replaced, keeping the scheme and anything after the url, and is restarted unless `--no-restart` is given. `--allow-restart` is about the service and `--no-restart` about its apps, and `--no-restart` is refused for any other key, since no other key reaches an app. A password set to the one the service already has touches nothing.
 
@@ -1836,7 +1881,7 @@ dokku postgres:info lollipop --users
 
 `create-user` generates a password the way `create` does when none is given, and one of your own may follow the user name. `set-user-password` gives a user a new one, generated the same way when none is given, and rewrites the url of every app linked as that user, restarting it unless `--no-restart` is given. The apps linked as any other user hold nothing the change touches and are left alone, and the same is true of the password of the user the service was created with, which is still changed with `set lollipop password`. `destroy-database` and `destroy-user` remove what was made, asking first unless `--force` is given, and refuse while an app is linked to it. The database and user a service was created with are only removed with the service. A name may only contain lowercase letters, digits and `_`, start with a letter or `_`, and be at most 32 characters long, and the names a datastore keeps for itself are refused. A seaweedfs database is an s3 bucket, whose name may only contain lowercase letters, digits and `-`, start and end with a letter or digit, and be 3 to 63 characters long.
 
-Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. A cassandra user is a role granted every permission on every keyspace the service holds, but cannot manage roles. Users and databases are made by the `cassandra` superuser, which logs in with the service's root password. A gel user is a role given every permission gel has but superuser, on every branch, so it cannot manage roles or the server. A seaweedfs user is an s3 identity that can read, write, list and tag the objects in every bucket the service holds and set their acls, but cannot make or remove a bucket. A documentdb user is the exception: documentdb has no role reaching only some databases, so each is given every database and the server to manage, the same as its `admin` account. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
+Every user made in a service can use every database it holds, including the ones made after the user, but is not a superuser. On postgres each is a member of a role named `dokku_users`, which every database grants what is in its `public` schema, along with whatever any user makes there later. On mysql and mariadb each is granted every privilege on every database the service holds, but none on the server's own and no grant option. Mongo, couchdb, clickhouse, rabbitmq and omnisci grant each user every database the same way, a database being a vhost on rabbitmq. Redis and valkey users are acl users with the default user's permissions, kept in `users.acl` in the data volume. An opensearch user can read and write every index, but cannot manage templates, pipelines or snapshots. A kafka user can use every topic and consumer group, but cannot manage the server or its accounts. An artemis user is given the `dokku_users` role, which can use every address and queue, but cannot manage the server or its accounts. A cassandra user is a role granted every permission on every keyspace the service holds, but cannot manage roles. Users and databases are made by the `cassandra` superuser, which logs in with the service's root password. A gel user is a role given every permission gel has but superuser, on every branch, so it cannot manage roles or the server. A vernemq user may publish and subscribe to every topic, as the service's own account may. A seaweedfs user is an s3 identity that can read, write, list and tag the objects in every bucket the service holds and set their acls, but cannot make or remove a bucket. A documentdb user is the exception: documentdb has no role reaching only some databases, so each is given every database and the server to manage, the same as its `admin` account. Each database is given every user the service holds when it is made, so making the database or the user first comes to the same thing.
 
 | datastore                                   | databases                                  | users |
 | ------------------------------------------- | ------------------------------------------ | ----- |
@@ -1850,6 +1895,7 @@ Every user made in a service can use every database it holds, including the ones
 | redis, valkey                               | their sixteen, numbered from 0             | yes   |
 | rethinkdb, solr                             | made with `create-database`, cores on solr | no    |
 | seaweedfs                                   | buckets, made with `create-database`       | yes   |
+| vernemq                                     | none                                       | yes   |
 
 Redis and valkey always hold sixteen databases, so there are none to make, and an app is linked to one by its index with `link --database 3`. The bound is the server's default rather than the `databases` line of the service's own config. A clickhouse or redis service made before this only takes users once its container has been made again, since the server is only told where to keep them as it starts: `create-user` says so, and `stop` and then `start` make it again. A clickhouse url using the `http` scheme names no database, so `--database` changes the native url alone.
 

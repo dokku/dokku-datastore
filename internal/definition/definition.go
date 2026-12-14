@@ -324,6 +324,13 @@ type Dokku struct {
 	// keeps working as it always has.
 	ReservedNames []string `yaml:"reserved_names"`
 
+	// License names the terms the datastore's image runs under, for an image
+	// that will not start until they are accepted. Creating a service accepts
+	// them, so the user is told of them each time one is made, and the plugin
+	// readme says so, rather than the acceptance being buried in the
+	// definition. Nil for an image that asks for nothing.
+	License *License `yaml:"license"`
+
 	// Documentation are sections of the plugin readme that belong to no command,
 	// for what a datastore does that none of its commands explain. Each body is
 	// written the way a command's documentation is: a line starting with dokku
@@ -365,6 +372,19 @@ type Dokku struct {
 	// absence is what makes that subcommand unimplemented. Any other key becomes
 	// an extra subcommand.
 	Commands map[string]Command `yaml:"commands"`
+}
+
+// License is the terms a datastore's image asks to have accepted before it runs.
+type License struct {
+	// Name is what the terms are called, such as VerneMQ EULA
+	Name string `yaml:"name"`
+
+	// URL is where the terms can be read in full
+	URL string `yaml:"url"`
+
+	// Notice says in a sentence or two what the terms allow, which is what a
+	// user needs to know before deciding whether the service is one they may run
+	Notice string `yaml:"notice"`
 }
 
 // DocumentationSection is one section of the plugin readme a definition adds.
@@ -745,6 +765,14 @@ type Hooks struct {
 	// to be set up by hand. Couchdb's database is made this way, because the
 	// image creates an admin account and nothing else.
 	PostCreate *Command `yaml:"post_create"`
+
+	// Ready runs each time the service is waited on, once its port answers,
+	// and is run again until it succeeds or the wait times out. It is for a
+	// datastore that takes connections before it can serve them: vernemq
+	// listens before it has loaded the accounts it logs clients in with, and
+	// refuses every login until it has. It runs in the service's container, or
+	// beside it, and never stops it.
+	Ready *Command `yaml:"ready"`
 }
 
 // Upgrade is how a service's data moves onto this definition from another of

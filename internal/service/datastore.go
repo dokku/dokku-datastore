@@ -1226,6 +1226,29 @@ func (s *Datastore) RunPostCreate(ctx context.Context, serviceName string) error
 	})
 }
 
+// HasReadyCheck reports whether the datastore declares a check that a service
+// whose port answers can serve its clients as well.
+func (s *Datastore) HasReadyCheck() bool {
+	return s.Definition.Dokku.Hooks.Ready != nil
+}
+
+// RunReady runs the datastore's readiness check against a service whose port
+// already answers. What it says is dropped: it is asked again until it passes,
+// and a check that has yet to pass is not something to show anyone. A datastore
+// with no check is ready once its port answers.
+func (s *Datastore) RunReady(ctx context.Context, serviceName string) error {
+	hook := s.Definition.Dokku.Hooks.Ready
+	if hook == nil {
+		return nil
+	}
+
+	return s.run(ctx, serviceName, "hooks.ready", runOptions{
+		Command: hook,
+		Stdout:  io.Discard,
+		Stderr:  io.Discard,
+	})
+}
+
 // arguments pairs what the caller passed with the names the command declares
 // them under, so a template can read one by name rather than by position.
 func (s *Datastore) arguments(name string, values []string) map[string]string {

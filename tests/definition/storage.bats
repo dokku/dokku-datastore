@@ -80,6 +80,9 @@ not_data() {
   # the credentials seaweedfs reads, written again from the seeded passwords
   # each time the service starts
   /etc/seaweedfs/s3.json | /etc/seaweedfs/security.toml) return 0 ;;
+  # the cookie the erlang vm makes for itself when it finds none, which vernemq
+  # never reads, since vm.args names the node's own
+  /vernemq/.erlang.cookie) return 0 ;;
   esac
   return 1
 }

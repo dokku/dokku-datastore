@@ -303,6 +303,11 @@ updates:
     schedule:
       interval: "daily"
 
+  - package-ecosystem: "docker"
+    directory: "/internal/registry/definitions/vernemq"
+    schedule:
+      interval: "daily"
+
   - package-ecosystem: "gomod"
     directory: "/"
     schedule:

@@ -928,6 +928,268 @@ func TestSeaweedFSDataCommandsRunBesideTheService(t *testing.T) {
 	}
 }
 
+func vernemqDefinition(t *testing.T) definition.Definition {
+	t.Helper()
+
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	vernemq, ok := loaded.Definition("vernemq")
+	if !ok {
+		t.Fatal("expected a vernemq definition")
+	}
+
+	return vernemq
+}
+
+// An image that will not start until its license is accepted is only ever run
+// by a definition that says so, which is what tells the user of the terms each
+// time a service is made, rather than the acceptance being buried in a config.
+func TestEveryDefinitionAcceptingALicenseDeclaresIt(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	accepts := regexp.MustCompile(`(?i)accept_?(eula|license)`)
+	for _, name := range loaded.Names() {
+		t.Run(name, func(t *testing.T) {
+			found, _ := loaded.Definition(name)
+
+			bodies := []string{}
+			for key, value := range found.Service.Environment {
+				bodies = append(bodies, key+"="+value)
+			}
+			for _, config := range found.Configs {
+				bodies = append(bodies, config.Content)
+			}
+
+			for _, body := range bodies {
+				if accepts.MatchString(body) && found.Dokku.License == nil {
+					t.Errorf("expected a definition that accepts a license to declare it under x-dokku.license, found %q", accepts.FindString(body))
+				}
+			}
+		})
+	}
+}
+
+// The vernemq image runs under a license of its own, which the service accepts
+// in the file the broker reads it from, and which the definition declares, so
+// that the user is told of it each time a service is made.
+func TestVerneMQDeclaresTheLicenseItAccepts(t *testing.T) {
+	vernemq := vernemqDefinition(t)
+
+	license := vernemq.Dokku.License
+	if license == nil {
+		t.Fatal("expected vernemq to declare its license")
+	}
+	if license.Name != "VerneMQ EULA" || license.URL != "https://vernemq.com/end-user-license-agreement" {
+		t.Errorf("unexpected license %+v", license)
+	}
+	if !strings.Contains(license.Notice, "non-commercial") {
+		t.Errorf("expected the notice to say what the license allows, got %q", license.Notice)
+	}
+
+	if !strings.Contains(vernemq.Configs["vernemq_conf"].Content, "accept_eula = yes") {
+		t.Error("expected vernemq.conf to accept the license, which the broker reads nowhere else")
+	}
+}
+
+// The broker's settings are written by dokku each time the container is made,
+// rather than by the image's entrypoint, which would bind its listeners to the
+// address of one network and name the node after an address it may not keep.
+func TestVerneMQIsStartedOnTheConfigDokkuWrites(t *testing.T) {
+	vernemq := vernemqDefinition(t)
+
+	if !slices.Equal(vernemq.Service.Command, []string{"vernemq", "console", "-noshell", "-noinput"}) {
+		t.Errorf("expected the broker to be started directly, got %v", vernemq.Service.Command)
+	}
+	if vernemq.Service.Entrypoint == nil || *vernemq.Service.Entrypoint != "" {
+		t.Error("expected the image's entrypoint to be cleared, or it would write vernemq.conf and vm.args over")
+	}
+
+	targets := map[string]string{}
+	for _, config := range vernemq.Service.Configs {
+		targets[config.Source] = config.Target
+		rewrites := config.Source == "vernemq_conf" || config.Source == "vm_args"
+		if config.Rewrite != rewrites {
+			t.Errorf("expected %s to be rewritten=%t, got %t", config.Source, rewrites, config.Rewrite)
+		}
+	}
+	expected := map[string]string{
+		"vernemq_conf": "/vernemq/etc/vernemq.conf",
+		"vm_args":      "/vernemq/etc/vm.args",
+		"vmq_acl":      "/vernemq/etc/vmq.acl",
+		"local_conf":   "/vernemq/etc/conf.d/local.conf",
+	}
+	if !maps.Equal(targets, expected) {
+		t.Errorf("expected configs %v, got %v", expected, targets)
+	}
+
+	conf := vernemq.Configs["vernemq_conf"].Content
+	for _, setting := range []string{
+		"listener.tcp.default = 0.0.0.0:1883",
+		"listener.ws.default = 0.0.0.0:8080",
+		"listener.http.default = 0.0.0.0:8888",
+		"listener.ssl.default = 0.0.0.0:8883",
+		"listener.vmq.clustering = 127.0.0.1:44053",
+		"allow_anonymous = off",
+		"log.console = console",
+		"vmq_passwd.password_file = {{ .Target.config }}/auth/vmq.passwd",
+		"vmq_acl.acl_file = {{ .Target.config }}/vmq.acl",
+	} {
+		if !strings.Contains(conf, setting) {
+			t.Errorf("expected vernemq.conf to set %q", setting)
+		}
+	}
+	if !strings.HasSuffix(strings.TrimSpace(conf), "include conf.d/*.conf") {
+		t.Error("expected conf.d to be read last, so that an operator's settings win")
+	}
+}
+
+// Erlang distribution runs code on whatever node asks with the cookie, which is
+// the image's well known one, so neither the node nor epmd listen past the
+// container.
+func TestVerneMQKeepsErlangDistributionToTheContainer(t *testing.T) {
+	vernemq := vernemqDefinition(t)
+
+	args := vernemq.Configs["vm_args"].Content
+	for _, line := range []string{"-name VerneMQ@127.0.0.1", "-kernel inet_dist_use_interface {127,0,0,1}"} {
+		if !strings.Contains(args, line) {
+			t.Errorf("expected vm.args to hold %q", line)
+		}
+	}
+	if vernemq.Service.Environment["ERL_EPMD_ADDRESS"] != "127.0.0.1" {
+		t.Error("expected epmd to be kept to the container")
+	}
+
+	ports := []string{}
+	for _, port := range vernemq.Service.Ports {
+		ports = append(ports, fmt.Sprintf("%s:%d", port.Name, port.Target))
+	}
+	if !slices.Equal(ports, []string{"native:1883", "websocket:8080", "http:8888", "native_tls:8883"}) {
+		t.Errorf("expected mqtt, websockets, http and mqtts to be the only ports, got %v", ports)
+	}
+}
+
+// A password is never handed to the broker: the service's account is written
+// to the password file by the hook that prepares the service, and every other
+// account by the users script, each of which feeds it to vmq-passwd's input.
+func TestVerneMQIsNeverHandedAPassword(t *testing.T) {
+	vernemq := vernemqDefinition(t)
+
+	for name, value := range vernemq.Service.Environment {
+		if strings.Contains(value, ".Secret") {
+			t.Errorf("%s hands the container a secret, which anyone able to inspect it could read", name)
+		}
+	}
+	for name, config := range vernemq.Configs {
+		if strings.Contains(config.Content, ".Secret") {
+			t.Errorf("config %s holds a secret", name)
+		}
+	}
+
+	hook := vernemq.Dokku.Hooks.PreCreate
+	if hook == nil || hook.Env["VERNEMQ_PASSWORD"] != "{{ .Secret.password }}" {
+		t.Fatal("expected the hook preparing the service to write its account")
+	}
+
+	commands := map[string]*definition.Command{
+		"users.create":    vernemq.Dokku.Users.Create,
+		"users.destroy":   vernemq.Dokku.Users.Destroy,
+		"users.change":    vernemq.Dokku.Users.Change,
+		"password.change": vernemq.Dokku.Secrets["password"].Change,
+	}
+	for name, command := range commands {
+		if command == nil {
+			t.Errorf("expected vernemq to declare %s", name)
+			continue
+		}
+		if command.Mode != definition.ModeSidecar || command.Image != "" {
+			t.Errorf("expected %s to run beside the service in its own image, got mode %q image %q", name, command.Mode, command.Image)
+		}
+		if command.Exec[0] != "dokku-vernemq-users" {
+			t.Errorf("expected %s to run the users script, got %v", name, command.Exec)
+		}
+	}
+
+	if vernemq.Dokku.Secrets["password"].RestartsService() {
+		t.Error("expected the password to change while the service runs")
+	}
+
+	script := string(vernemq.Rootfs["usr/local/bin/dokku-vernemq-users"])
+	if !strings.Contains(script, `<<<"$NEW_PASSWORD`) {
+		t.Error("expected the users script to hand the password to vmq-passwd on its input")
+	}
+}
+
+// A reset empties the data directory, which holds every message, subscription
+// and session, while the service is stopped. The accounts are in the config
+// directory, and are kept.
+func TestVerneMQResetEmptiesTheDataDirectory(t *testing.T) {
+	vernemq := vernemqDefinition(t)
+
+	reset, ok := vernemq.Dokku.Commands["reset"]
+	if !ok {
+		t.Fatal("expected vernemq to declare reset")
+	}
+	if reset.Mode != definition.ModeOffline {
+		t.Errorf("expected reset to run while the service is stopped, got mode %q", reset.Mode)
+	}
+	if !slices.Equal(reset.Exec, []string{"find", "{{ .Target.data }}", "-mindepth", "1", "-delete"}) {
+		t.Errorf("expected reset to empty the data directory, got %v", reset.Exec)
+	}
+
+	for _, name := range []string{"connect", "export", "import"} {
+		if _, ok := vernemq.Dokku.Commands[name]; ok {
+			t.Errorf("expected no %s, since vernemq ships no client and no dump", name)
+		}
+	}
+
+	if vernemq.Dokku.DSN != "{{ .Scheme }}://{{ .Username }}:{{ .Password }}@{{ .Host }}:{{ .Port.native }}" || vernemq.Dokku.Scheme != "mqtt" {
+		t.Errorf("unexpected dsn %q with scheme %q", vernemq.Dokku.DSN, vernemq.Dokku.Scheme)
+	}
+}
+
+// The broker listens before it has loaded the plugins that log clients in, so
+// the service is only waited on until both have registered, in its own
+// container, which is where vmq-admin reaches the node.
+func TestVerneMQIsReadyOnceItsAuthPluginsAreLoaded(t *testing.T) {
+	vernemq := vernemqDefinition(t)
+
+	ready := vernemq.Dokku.Hooks.Ready
+	if ready == nil {
+		t.Fatal("expected vernemq to declare a readiness check")
+	}
+	if ready.Mode != "" {
+		t.Errorf("expected the check to run in the service's container, got mode %q", ready.Mode)
+	}
+
+	check := strings.Join(ready.Exec, " ")
+	for _, hook := range []string{"vmq_passwd:auth_on_register/", "vmq_acl:auth_on_publish/"} {
+		if !strings.Contains(check, hook) {
+			t.Errorf("expected the check to wait for %s", hook)
+		}
+	}
+}
+
+// Leveldb is held to the service memory when there is one, and is otherwise
+// left to vernemq, which is a share of the host's memory.
+func TestVerneMQHoldsLeveldbToTheServiceMemory(t *testing.T) {
+	vernemq := vernemqDefinition(t)
+
+	if vernemq.Dokku.ServiceMemory == nil || vernemq.Dokku.ServiceMemory.Default != 0 {
+		t.Errorf("expected a service memory with no default, got %+v", vernemq.Dokku.ServiceMemory)
+	}
+
+	conf := vernemq.Configs["vernemq_conf"].Content
+	if !strings.Contains(conf, "{{- if .ServiceMemory }}") || !strings.Contains(conf, "leveldb.maximum_memory = {{ .ServiceMemory }}MB") {
+		t.Errorf("expected leveldb to be held to the service memory only when there is one")
+	}
+}
+
 func TestEtcdSidecarImageIsOnePluginShips(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -3539,6 +3801,7 @@ func TestVolumeKeysArePinned(t *testing.T) {
 		"solr-8":                    {"data"},
 		"typesense":                 {"config", "data"},
 		"valkey":                    {"config", "data"},
+		"vernemq":                   {"data", "config", "log", "certs"},
 	}
 
 	for _, name := range loaded.Names() {
@@ -4049,6 +4312,7 @@ func TestDatabasesAndUsersAreDeclaredWhereTheDatastoreHasThem(t *testing.T) {
 		"seaweedfs":  {makes: true, users: true},
 		"solr":       {makes: true},
 		"valkey":     {fixed: 16, users: true},
+		"vernemq":    {users: true},
 	}
 
 	for _, name := range loaded.Names() {

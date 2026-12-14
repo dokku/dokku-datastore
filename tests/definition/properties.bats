@@ -663,6 +663,15 @@ skip_unless_log_is_capped() {
     assert_line "NEO4J_server_memory_heap_initial__size=512m"
     assert_line "NEO4J_server_memory_heap_max__size=512m"
     ;;
+  # written to the vernemq.conf made with the container, which vernemq
+  # generates the config leveldb is started with from
+  vernemq)
+    run grep -x "leveldb.maximum_memory = 512MB" "$(service_root)/config/vernemq.conf"
+    assert_success
+    run docker container exec "$(service_container)" sh -c 'cat "$(ls -t /vernemq/data/generated.configs/app.*.config | head -n 1)"'
+    assert_success
+    assert_output --partial "{total_leveldb_mem,536870912}"
+    ;;
   *)
     fail "nothing says where $PLUGIN's service memory reaches its container"
     ;;

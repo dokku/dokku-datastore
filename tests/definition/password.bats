@@ -222,6 +222,13 @@ logs_in() {
     docker container exec --env GEL_HOST=127.0.0.1 --env GEL_USER=admin --env "GEL_PASSWORD=$password" \
       --env GEL_CLIENT_TLS_SECURITY=insecure "$container" gel query 'select 1' >/dev/null
     ;;
+  # vernemq ships no client, so one is run beside it, which is only let in
+  # with the password the account has
+  vernemq:password)
+    docker container run --rm --network "container:$container" \
+      --env "MQTT_USER=$SERVICE" --env "MQTT_PASSWORD=$password" eclipse-mosquitto:2.0.22 \
+      sh -c 'mosquitto_pub -h 127.0.0.1 -u "$MQTT_USER" -P "$MQTT_PASSWORD" -t login -n' >/dev/null
+    ;;
   graphite:password)
     container_inspect "$container" '{{ json .Config.Env }}' | grep -qF "\"GRAPHITE_PASSWORD=$password\""
     ;;
