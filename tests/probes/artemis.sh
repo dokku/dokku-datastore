@@ -27,9 +27,12 @@ artemis() {
 
 # requests read from stdin, made of the broker's management api as the
 # service's own account, from a container sharing the service's network. It
-# answers in a fraction of the time the cli takes to start
+# answers in a fraction of the time the cli takes to start. The service is only
+# waited on until its broker port answers, and the web console the api is
+# served from starts a moment later, so a refused connection is tried again
 management() {
   docker container run --rm -i --network "container:$CONTAINER" curlimages/curl:8.16.0 \
+    --retry 30 --retry-delay 1 --retry-connrefused \
     -sS -u "$SERVICE:$PASSWORD" -H "Origin: http://localhost" -H "Content-Type: application/json" \
     --data-binary @- http://127.0.0.1:8161/console/jolokia/
 }
