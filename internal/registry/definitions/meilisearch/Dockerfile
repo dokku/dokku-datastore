@@ -1,1 +1,1 @@
-FROM getmeili/meilisearch:v1.60.0
+FROM getmeili/meilisearch:v1.60.1
