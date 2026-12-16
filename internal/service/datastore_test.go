@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/dokku/dokku-datastore/internal/definition"
 )
 
 // The map is what forty command files look a datastore up in, so a datastore
@@ -766,6 +768,44 @@ func TestPreCreateIsCurrentOnlyForTheHookLastRun(t *testing.T) {
 	current, err = changed.preCreateCurrent("lollipop")
 	if err != nil || current {
 		t.Errorf("expected a changed hook to need running again, got %v and %v", current, err)
+	}
+}
+
+// A hook that takes its image from another definition is fingerprinted by the
+// image it resolved to rather than by where it took it from. Timescaledb's hook
+// moved from a tag to the postgres definition naming that same tag, which
+// changes nothing it runs and so is not run again for it; a new pin of that
+// definition is a new image, and is.
+func TestPreCreateFingerprintsTheImageRatherThanWhereItCameFrom(t *testing.T) {
+	graphite, ok := Datastores["graphite"]
+	if !ok {
+		t.Fatal("expected graphite to be registered")
+	}
+
+	withServiceRoot(t, graphite, "lollipop")
+	if err := graphite.recordPreCreate("lollipop"); err != nil {
+		t.Fatalf("unable to record the hook: %s", err)
+	}
+
+	withHook := func(edit func(*definition.Command)) *Datastore {
+		changed := *graphite
+		hook := *graphite.Definition.Dokku.Hooks.PreCreate
+		edit(&hook)
+		changed.Definition.Dokku.Hooks.PreCreate = &hook
+		return &changed
+	}
+
+	named := withHook(func(hook *definition.Command) { hook.ImageFrom = "other" })
+	if current, err := named.preCreateCurrent("lollipop"); err != nil || !current {
+		t.Errorf("expected naming where the image came from to leave the hook current, got %v and %v", current, err)
+	}
+
+	moved := withHook(func(hook *definition.Command) {
+		hook.ImageFrom = "other"
+		hook.Image = "other:2.0"
+	})
+	if current, err := moved.preCreateCurrent("lollipop"); err != nil || current {
+		t.Errorf("expected a new image to need the hook run again, got %v and %v", current, err)
 	}
 }
 

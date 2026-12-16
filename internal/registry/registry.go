@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,6 +99,17 @@ func Load(input LoadInput) (*Registry, error) {
 
 			registry.add(parsed)
 		}
+	}
+
+	// once every definition is in, checkouts included, so that one taking its
+	// image from another gets whichever of that one is actually loaded
+	for _, name := range registry.Names() {
+		resolved := registry.definitions[name]
+		if err := resolved.ResolveImages(registry.Definition); err != nil {
+			return nil, err
+		}
+
+		registry.definitions[name] = resolved
 	}
 
 	return registry, nil
@@ -457,6 +469,20 @@ func (r *Registry) Plugins() []string {
 
 	sort.Strings(plugins)
 	return plugins
+}
+
+// TakingImagesFrom returns, sorted, the definitions with a command that takes
+// its image from the named one: a change to that definition's pin changes what
+// each of them runs.
+func (r *Registry) TakingImagesFrom(name string) []string {
+	names := []string{}
+	for _, candidate := range r.Names() {
+		if slices.Contains(r.definitions[candidate].ImageSources(), name) {
+			names = append(names, candidate)
+		}
+	}
+
+	return names
 }
 
 // Names returns every definition name, sorted.

@@ -638,6 +638,19 @@ func validate(input ParseInput, serviceKey string, service composeService, defin
 
 		// a mount of its own belongs to a container started for the command,
 		// and is resolved against the service root the way the service's are
+		if command.ImageFrom != "" {
+			if command.Image != "" {
+				return fail("command %q names both an image and a definition to take its image from; it can only run in one", name)
+			}
+
+			// an offline command runs in the service's own image, and one exec'd
+			// into the service or run on the host has no image at all, so
+			// image_from anywhere else would be a setting that does nothing
+			if !choosesItsImage(name, command) {
+				return fail("command %q cannot take its image from %q; only the pre_create hook, upgrade steps and checks, and sidecar commands run in an image of their choosing", name, command.ImageFrom)
+			}
+		}
+
 		ownContainer := runsOnItsOwn(name) || command.Mode == ModeSidecar || command.Mode == ModeOffline
 		if len(command.Volumes) > 0 && !ownContainer {
 			return fail("command %q cannot mount volumes of its own; only hooks, upgrade steps and checks, and sidecar and offline commands run in a container of their own", name)
@@ -1038,6 +1051,19 @@ func allCommands(definition Definition) map[string]Command {
 // always runs in a container started for it rather than in the service's own.
 func runsOnItsOwn(name string) bool {
 	return strings.HasPrefix(name, "hooks.") || strings.HasPrefix(name, "upgrade.from.") || name == "upgrade.check"
+}
+
+// choosesItsImage reports whether a command, addressed as allCommands names it,
+// runs in the image it names rather than the service's. A sidecar does, and so
+// does anything started as a one-off container: the pre_create hook, an
+// upgrade step and an upgrade's check. The other hooks run as verbs do, so only
+// a sidecar one of those has an image to choose.
+func choosesItsImage(name string, command Command) bool {
+	if command.Mode == ModeSidecar {
+		return true
+	}
+
+	return name == "hooks.pre_create" || strings.HasPrefix(name, "upgrade.from.") || name == "upgrade.check"
 }
 
 // takesExtraArgs reports whether a command, addressed as allCommands names it,

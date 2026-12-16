@@ -695,6 +695,14 @@ type Command struct {
 	// Image is the sidecar image, for Mode sidecar.
 	Image string `yaml:"image"`
 
+	// ImageFrom names another definition whose pinned image the command runs
+	// in, in place of an Image of its own. Documentdb dumps in the mongo image
+	// because its own ships no mongodump, and naming the definition rather than
+	// a tag keeps the two on one image as dependabot moves mongo's pin. The
+	// registry resolves it into Image once every definition is loaded, so it is
+	// refused alongside an Image and anywhere an Image would not be used.
+	ImageFrom string `yaml:"image_from,omitempty"`
+
 	// Volumes are mounts this command needs that the service's own do not
 	// provide. A step that seeds a directory the service then mounts over has
 	// to reach that directory by another path, or it would be looking at what
