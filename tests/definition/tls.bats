@@ -74,11 +74,16 @@ print_certificate() {
 }
 
 # the image the definition makes its certificate in, which is the service's own
-# unless its hook names another: the timescaledb image ships no openssl
+# unless its hook names another, or names the definition it takes one from: the
+# timescaledb image ships no openssl, so its hook runs in postgres's
 openssl_image() {
-  local image
-  image="$(awk '/^      image:/ { print $2; exit }' "$DEFINITION_ROOT/docker-compose.yml")"
-  echo "${image:-$IMAGE:$IMAGE_VERSION}"
+  local key value
+  read -r key value < <(awk '/^      image(_from)?:/ { print $1, $2; exit }' "$DEFINITION_ROOT/docker-compose.yml") || true
+  case "$key" in
+  image_from:) definition_image "$value" ;;
+  image:) echo "$value" ;;
+  *) echo "$IMAGE:$IMAGE_VERSION" ;;
+  esac
 }
 
 @test "($DEFINITION) a client that requires tls is given an encrypted connection" {

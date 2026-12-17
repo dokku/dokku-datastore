@@ -41,6 +41,14 @@ PLUGIN="$(awk '/^  plugin:/ { print $2; exit }' "$DEFINITION_ROOT/docker-compose
 IMAGE="$(awk '/^FROM / { split($2, parts, ":"); print parts[1]; exit }' "$DEFINITION_ROOT/Dockerfile")"
 IMAGE_VERSION="$(awk -F: '/^FROM / { print $2; exit }' "$DEFINITION_ROOT/Dockerfile")"
 
+# the image a definition pins, as image:version, which is what a command taking
+# its image_from that definition runs in. Called from the test files rather than
+# from here
+# shellcheck disable=SC2329
+definition_image() {
+  awk '/^FROM / { print $2; exit }' "$REPO_ROOT/internal/registry/definitions/$1/Dockerfile"
+}
+
 # the execution backend every service in this run is created with. A clone is
 # made with its source's, so only create is told
 BACKEND="${BACKEND:-docker}"
