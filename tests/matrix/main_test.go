@@ -103,8 +103,23 @@ func TestSelection(t *testing.T) {
 			want:    full("redis"),
 		},
 		"a definition the previous major upgrades onto": {
+			changed: []string{"internal/registry/definitions/postgres-16/Dockerfile"},
+			want:    full("postgres-15", "postgres-16"),
+		},
+		"a definition another takes an image from": {
+			changed: []string{"internal/registry/definitions/mongo/Dockerfile"},
+			want:    full("mongo", "documentdb-pg17", "documentdb-pg18"),
+		},
+		// the dependent's own previous major comes along, since its upgrade tests
+		// move a service onto the dependent, but not the dependents of the
+		// changed definition's previous major, which runs nothing that changed
+		"a definition another takes an image from, with previous majors": {
 			changed: []string{"internal/registry/definitions/postgres-18/Dockerfile"},
-			want:    full("postgres-17", "postgres-18"),
+			want:    full("postgres-17", "postgres-18", "postgres-timescaledb-pg17", "postgres-timescaledb-pg18"),
+		},
+		"the oldest major another takes an image from": {
+			changed: []string{"internal/registry/definitions/postgres-17/Dockerfile"},
+			want:    full("postgres-16", "postgres-17", "postgres-timescaledb-pg17"),
 		},
 		"a flavor the previous major upgrades onto": {
 			changed: []string{"internal/registry/definitions/postgres-pgvector-pg18/Dockerfile"},

@@ -34,7 +34,7 @@ DEFINITION=redis bats tests/backends.bats
 DEFINITION=redis bats tests/sdk.bats
 ```
 
-A pull request, and a push to main, only runs the integration tests of what it changes. A changed definition is tested in full, along with the previous major where upgrading from it migrates the data. A change to the tests runs on one definition per datastore, and a change to the code they share runs everything. Every definition is also tested once a day, and whenever the `test` workflow is run by hand. `tests/matrix` is what decides, and prints what a branch would run:
+A pull request, and a push to main, only runs the integration tests of what it changes. A changed definition is tested in full, along with the previous major where upgrading from it migrates the data, and so is every definition that takes an image from it, since a new pin of that one changes what they run. A change to the tests runs on one definition per datastore, and a change to the code they share runs everything. Every definition is also tested once a day, and whenever the `test` workflow is run by hand. `tests/matrix` is what decides, and prints what a branch would run:
 
 ```shell
 git diff --name-only --no-renames origin/main... | go run ./tests/matrix
@@ -236,7 +236,7 @@ An image no definition ships still runs on the datastore's own definitions, as i
 
 The images are pinned in each definition's `Dockerfile`, and dependabot holds an older major inside it according to how the image writes its tags. A tag carrying the major as a suffix, such as `0.8.6-pg17`, is only ever moved to one with the same suffix, so it needs nothing more; a tag leading with the major, such as `17-3.5`, needs its semver-major updates ignored, as `postgres-17` does. `go test` checks both, and that every definition has an entry.
 
-postgis publishes images for amd64 only, so its definitions do not run on an arm64 host. The timescaledb image is alpine rather than debian, so its postgres user is `70` rather than `999`, and it ships no `openssl`: its certificate is made in the plain postgres image of the same major, at the tag that definition pins.
+postgis publishes images for amd64 only, so its definitions do not run on an arm64 host. The timescaledb image is alpine rather than debian, so its postgres user is `70` rather than `999`, and it ships no `openssl`: its certificate is made in the plain postgres image the postgres definition of the same major pins, and moves with it.
 
 ## Encrypted postgres connections
 
@@ -328,7 +328,7 @@ A reference is cut on its tag rather than on its first colon, so an image held i
 
 ## The images a plugin needs
 
-A service's own image is not the only one a datastore plugin runs. Four more are pinned by the plugin itself - an ambassador to publish a service's ports, a probe to wait until it answers, busybox to take its data back off it, and the tool that ships a dump to s3 - and a definition may name one of its own on a command, which is how couchdb dumps with a tool its image does not have. The ambassador's is the one an operator may swap, as [choosing the ambassador image](#choosing-the-ambassador-image) describes.
+A service's own image is not the only one a datastore plugin runs. Four more are pinned by the plugin itself - an ambassador to publish a service's ports, a probe to wait until it answers, busybox to take its data back off it, and the tool that ships a dump to s3 - and a definition may name one of its own on a command, which is how couchdb dumps with a tool its image does not have. A command may instead name another definition with `image_from`, and runs in whatever image that definition pins, so a bump of that definition's `Dockerfile` carries it along: documentdb dumps in the image the mongo definition pins, and timescaledb makes its certificate in the one the postgres definition of the same major pins. The ambassador's is the one an operator may swap, as [choosing the ambassador image](#choosing-the-ambassador-image) describes.
 
 Installing a plugin fetches all of them, and that is the only time they were ever fetched. Every one is now checked again at the moment it is about to be run, so a host that has been pruned since gets it back rather than a command failing on an image nothing put there.
 
@@ -544,7 +544,7 @@ DocumentDB gives an account either every database to read and write along with t
 
 The gateway accepts plain and tls connections on the same port, and the url a linked app is given does not ask for tls. An app that wants tls adds `tls=true` to the url, along with `tlsAllowInvalidCertificates=true`, since the server presents a self-signed certificate it makes itself. The image reports its use to DocumentDB unless told otherwise, so every service is created with `DOCUMENTDB_USAGE_TELEMETRY=false`.
 
-The image ships `mongosh` but neither `mongodump` nor `mongorestore`, so `export` and `import` run them beside the service in the `mongo` image, at the tag the mongo definition pins, and take `--all-databases` and extra arguments as mongo's do. They are handed the password in a config file rather than as an argument, so it never shows in the host's process list. `reset` drops the database, and the accounts, which belong to the server rather than to a database, are kept.
+The image ships `mongosh` but neither `mongodump` nor `mongorestore`, so `export` and `import` run them beside the service in the `mongo` image the mongo definition pins, which they move with, and take `--all-databases` and extra arguments as mongo's do. They are handed the password in a config file rather than as an argument, so it never shows in the host's process list. `reset` drops the database, and the accounts, which belong to the server rather than to a database, are kept.
 
 ```shell
 dokku documentdb:export lollipop > data.dump

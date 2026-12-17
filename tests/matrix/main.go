@@ -94,6 +94,14 @@ func (s *selector) add(changed string) {
 		for _, definition := range s.withPrevious(name) {
 			s.addDefinition(definition)
 		}
+
+		// a definition that takes an image from this one runs whatever this
+		// one pins, so a bump of it is as much a change to them as to this
+		for _, dependent := range s.registry.TakingImagesFrom(name) {
+			for _, definition := range s.withPrevious(dependent) {
+				s.addDefinition(definition)
+			}
+		}
 	case path.Dir(changed) == suite && path.Ext(changed) == ".bats":
 		if !s.exists(changed) {
 			return

@@ -1071,7 +1071,13 @@ func (s *Datastore) preCreateFingerprint(serviceName string) (string, error) {
 		return "", nil
 	}
 
-	declared, err := yaml.Marshal(hook)
+	// the image a hook takes from another definition is already in Image, which
+	// is what it runs in. Where it was taken from is left out, so that naming a
+	// definition in place of the tag it pins is not a change to the hook
+	declaredHook := *hook
+	declaredHook.ImageFrom = ""
+
+	declared, err := yaml.Marshal(declaredHook)
 	if err != nil {
 		return "", fmt.Errorf("unable to read the pre_create hook: %w", err)
 	}

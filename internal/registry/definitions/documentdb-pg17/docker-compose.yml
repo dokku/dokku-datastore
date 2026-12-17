@@ -165,12 +165,12 @@ x-dokku:
         LC_ALL: C.UTF-8
 
     # the documentdb image ships mongosh but neither mongodump nor
-    # mongorestore, so each runs beside the service in the mongo image, at the
-    # tag the mongo definition pins, which a test holds it to, so that a host
-    # running both pulls one image rather than two
+    # mongorestore, so each runs beside the service in the image the mongo
+    # definition pins, named by definition rather than by tag so that it moves
+    # with mongo's and a host running both pulls one image rather than two
     export:
       mode: sidecar
-      image: mongo:9.0.8
+      image_from: mongo
       extra_args: true
       exec:
         - dokku-documentdb
@@ -187,7 +187,7 @@ x-dokku:
       # every database, which any account can read
       all_databases:
         mode: sidecar
-        image: mongo:9.0.8
+        image_from: mongo
         extra_args: true
         exec:
           - dokku-documentdb
@@ -201,7 +201,7 @@ x-dokku:
 
     import:
       mode: sidecar
-      image: mongo:9.0.8
+      image_from: mongo
       extra_args: true
       stdin: true
       exec:
@@ -228,7 +228,7 @@ x-dokku:
       # these, which documentdb keeps elsewhere and would only take as data
       all_databases:
         mode: sidecar
-        image: mongo:9.0.8
+        image_from: mongo
         extra_args: true
         stdin: true
         exec:
@@ -270,7 +270,7 @@ x-dokku:
     # has made before the others are made again
     export:
       mode: sidecar
-      image: mongo:9.0.8
+      image_from: mongo
       exec:
         - dokku-documentdb
         - export
@@ -282,7 +282,7 @@ x-dokku:
         DUMP_PASSWORD: "{{ .Secret.root_password }}"
     import:
       mode: sidecar
-      image: mongo:9.0.8
+      image_from: mongo
       stdin: true
       exec:
         - dokku-documentdb

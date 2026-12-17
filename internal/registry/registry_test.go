@@ -2057,9 +2057,9 @@ func TestFlavorsMountTheirDataWhereTheirMajorDoes(t *testing.T) {
 }
 
 // timescaledb ships no openssl, so its certificate is made in the plain postgres
-// image of the same major. It is held to the tag that definition pins, so that a
-// host running both pulls one image rather than two; a dependabot bump of the
-// postgres Dockerfile fails here until the hook is moved with it.
+// image of the same major. It takes its image from that definition, so that a
+// host running both pulls one image rather than two, and so that a dependabot
+// bump of the postgres Dockerfile carries the hook along with it.
 func TestTimescaledbMakesItsCertificateInThePostgresImage(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -2077,18 +2077,17 @@ func TestTimescaledbMakesItsCertificateInThePostgresImage(t *testing.T) {
 			own, _ := loaded.Definition(fmt.Sprintf("postgres-%d", major))
 			expected := own.DefaultImage + ":" + own.DefaultImageVersion
 			if actual := timescaledb.Dokku.Hooks.PreCreate.Image; actual != expected {
-				t.Errorf("expected the pre_create hook to run in %s, got %q; update %s/docker-compose.yml",
-					expected, actual, name)
+				t.Errorf("expected the pre_create hook to run in %s, got %q; %s/docker-compose.yml should take its image_from postgres-%d",
+					expected, actual, name, major)
 			}
 		})
 	}
 }
 
 // The documentdb image ships neither mongodump nor mongorestore, so its dumps are
-// made and loaded beside it in the mongo image. It is held to the tag the mongo
-// definition pins, so that a host running both pulls one image rather than two;
-// a dependabot bump of the mongo Dockerfile fails here until the commands are
-// moved with it.
+// made and loaded beside it in the mongo image. They take their image from the
+// mongo definition, so that a host running both pulls one image rather than two,
+// and so that a dependabot bump of the mongo Dockerfile carries them along.
 func TestDocumentdbDumpsInTheImageTheMongoDefinitionPins(t *testing.T) {
 	loaded, err := Load(LoadInput{})
 	if err != nil {
@@ -2137,7 +2136,7 @@ func TestDocumentdbDumpsInTheImageTheMongoDefinitionPins(t *testing.T) {
 				}
 
 				if command.Image != expected {
-					t.Errorf("expected %s to run in %s, got %q; update %s/docker-compose.yml", verb, expected, command.Image, name)
+					t.Errorf("expected %s to run in %s, got %q; %s/docker-compose.yml should take its image_from mongo", verb, expected, command.Image, name)
 				}
 
 				// the password is handed over in the environment, and from there
@@ -2149,6 +2148,140 @@ func TestDocumentdbDumpsInTheImageTheMongoDefinitionPins(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// writeCheckout puts one definition in a plugin checkout, with a sidecar export
+// that takes its image from another definition, and returns the checkout.
+func writeCheckout(t *testing.T, name string, plugin string, image string, imageFrom string) string {
+	t.Helper()
+
+	pluginDir := t.TempDir()
+	definitionDir := filepath.Join(pluginDir, overrideDir, name)
+	if err := os.MkdirAll(definitionDir, 0755); err != nil {
+		t.Fatalf("unable to create the override directory: %s", err)
+	}
+
+	compose := fmt.Sprintf(`
+services:
+  %[1]s:
+    image: "{{ .Image }}:{{ .ImageVersion }}"
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/data"
+        target: /data
+    ports:
+      - name: native
+        target: 6379
+        primary: true
+x-dokku:
+  plugin: %[2]s
+  title: Checkout
+  scheme: %[2]s
+  alias: %[3]s
+  dsn: "{{ .Scheme }}://{{ .Host }}:{{ .Port.native }}"
+  wait: native
+`, name, plugin, strings.ToUpper(plugin))
+	if imageFrom != "" {
+		compose += fmt.Sprintf("  commands:\n    export:\n      mode: sidecar\n      image_from: %s\n      exec: [dump]\n", imageFrom)
+	}
+
+	write := func(file string, contents string) {
+		if err := os.WriteFile(filepath.Join(definitionDir, file), []byte(contents), 0644); err != nil {
+			t.Fatalf("unable to write %s: %s", file, err)
+		}
+	}
+	write("docker-compose.yml", compose)
+	write("Dockerfile", "FROM "+image+"\n")
+
+	return pluginDir
+}
+
+// A checkout's definition may take its image from one embedded in the binary,
+// which is what a dokku-documentdb checkout does with the embedded mongo.
+func TestCheckoutTakesAnImageFromAnEmbeddedDefinition(t *testing.T) {
+	loaded, err := Load(LoadInput{PluginDir: writeCheckout(t, "redis", "redis", "redis:8.0", "mongo")})
+	if err != nil {
+		t.Fatalf("unable to load with an override: %s", err)
+	}
+
+	mongo, _ := loaded.Definition("mongo")
+	redis, _ := loaded.Definition("redis")
+	expected := mongo.DefaultImage + ":" + mongo.DefaultImageVersion
+	if actual := redis.Dokku.Commands["export"].Image; actual != expected {
+		t.Errorf("expected the checkout's export to run in %s, got %q", expected, actual)
+	}
+
+	if dependents := loaded.TakingImagesFrom("mongo"); !slices.Contains(dependents, "redis") {
+		t.Errorf("expected redis among the definitions taking an image from mongo, got %v", dependents)
+	}
+}
+
+// A definition taking its image from one a checkout replaces takes the
+// checkout's: documentdb's dumps then run in the image the operator's mongo
+// runs, which is the point of naming the definition rather than a tag.
+func TestImageFromFollowsACheckout(t *testing.T) {
+	loaded, err := Load(LoadInput{PluginDir: writeCheckout(t, "mongo", "mongo", "mongo:7.0.21", "")})
+	if err != nil {
+		t.Fatalf("unable to load with an override: %s", err)
+	}
+
+	for _, name := range []string{"documentdb-pg17", "documentdb-pg18"} {
+		documentdb, _ := loaded.Definition(name)
+		if actual := documentdb.Dokku.Commands["export"].Image; actual != "mongo:7.0.21" {
+			t.Errorf("expected %s to export in the checkout's mongo:7.0.21, got %q", name, actual)
+		}
+	}
+}
+
+// A definition taking its image from one that is not loaded would run nothing,
+// so the registry refuses to load rather than leaving the command without one.
+func TestImageFromAMissingDefinitionIsRefused(t *testing.T) {
+	_, err := Load(LoadInput{PluginDir: writeCheckout(t, "redis", "redis", "redis:8.0", "nothing-by-this-name")})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+
+	expected := `redis: command "export" takes its image from "nothing-by-this-name", which is not a definition`
+	if !strings.Contains(err.Error(), expected) {
+		t.Errorf("expected an error mentioning %q, got: %s", expected, err)
+	}
+}
+
+// A command that runs in another definition's image names that definition
+// rather than its tag. A tag written out by hand is one dependabot never moves,
+// since it only watches the Dockerfiles, and the two drift apart until someone
+// notices the host is pulling both.
+func TestNoCommandPinsAnotherDefinitionsImageByHand(t *testing.T) {
+	loaded, err := Load(LoadInput{})
+	if err != nil {
+		t.Fatalf("unable to load the registry: %s", err)
+	}
+
+	// several definitions share a repository, as every postgres major does, so a
+	// repository alone cannot say which one was meant
+	byRepository := map[string][]string{}
+	for _, name := range loaded.Names() {
+		found, _ := loaded.Definition(name)
+		byRepository[found.DefaultImage] = append(byRepository[found.DefaultImage], name)
+	}
+
+	for _, name := range loaded.Names() {
+		found, _ := loaded.Definition(name)
+		for command, declared := range found.EveryCommand() {
+			if declared.Image == "" || declared.ImageFrom != "" {
+				continue
+			}
+
+			repository, _, _ := definition.CutImage(declared.Image)
+			others := slices.DeleteFunc(slices.Clone(byRepository[repository]), func(other string) bool {
+				return other == name
+			})
+			if len(others) > 0 {
+				t.Errorf("%s: command %q runs %s, the image of %s; name the definition with image_from rather than its tag",
+					name, command, declared.Image, strings.Join(others, " or "))
+			}
+		}
 	}
 }
 
