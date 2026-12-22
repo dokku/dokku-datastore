@@ -1,1 +1,1 @@
-FROM opensearchproject/opensearch:2.19.8
+FROM opensearchproject/opensearch:2.19.9
