@@ -412,7 +412,7 @@ teardown_file() {
 
   run container_inspect "$(service_container "$SERVICE-custom")" '{{ .Config.Image }}'
   assert_success
-  assert_output "$CUSTOM_IMAGE:$CUSTOM_IMAGE_VERSION"
+  assert_output "$(running_image "$CUSTOM_IMAGE" "$CUSTOM_IMAGE_VERSION")"
 
   run "$BIN" destroy "$PLUGIN" "$SERVICE-custom" --force
   assert_success

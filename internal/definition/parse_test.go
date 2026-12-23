@@ -939,6 +939,30 @@ func TestRenderAllDropsEmptyElements(t *testing.T) {
 	}
 }
 
+func TestRenderFieldsSplitsAnArgument(t *testing.T) {
+	// a command run without a shell acts on each user it is handed, leaving
+	// out the service's own account, and an empty list renders nothing
+	body := "{{ range fields .Args.users }}{{ if ne . $.ServiceName }}[{{ . }}]{{ end }}{{ end }}"
+
+	rendered, err := Render(body, Scope{ServiceName: "svc", Args: map[string]string{"users": " alice svc  bob "}})
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	if rendered != "[alice][bob]" {
+		t.Errorf("expected each user but the service's own, got %q", rendered)
+	}
+
+	rendered, err = Render(body, Scope{ServiceName: "svc", Args: map[string]string{"users": ""}})
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	if rendered != "" {
+		t.Errorf("expected nothing for an empty list, got %q", rendered)
+	}
+}
+
 func TestParseReadsConfigs(t *testing.T) {
 	compose := withConfigEntry(validCompose, "      - source: thing_conf\n        target: /data/thing.conf\n        mode: \"0640\"\n        uid: \"1001\"\n        gid: \"1001\"\n")
 

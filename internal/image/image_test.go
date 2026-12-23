@@ -134,10 +134,11 @@ func TestModeFor(t *testing.T) {
 // and each one needs its own matrix leg. Building the definitions that only
 // declare a base would turn every trigger-install into a build for no gain.
 func TestWhichEmbeddedDefinitionsBuild(t *testing.T) {
-	// none: a definition that vendors a script mounts it into the container
-	// instead, which keeps every datastore on the pull path. Building stays for
-	// a payload a mount cannot deliver, such as a compiled tool or a package.
-	builds := map[string]bool{}
+	// a definition that vendors a script mounts it into the container instead,
+	// which keeps every datastore on the pull path. Building stays for a
+	// payload a mount cannot deliver, such as a compiled tool or a package:
+	// clickhouse's image ships no shell, so it is given a busybox.
+	builds := map[string]bool{"clickhouse": true}
 
 	loaded, err := registry.Load(registry.LoadInput{})
 	if err != nil {

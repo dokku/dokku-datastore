@@ -279,7 +279,7 @@ clone_or_skip() {
 
   run container_inspect "$(service_container "$RETAGGED-copy")" '{{ .Config.Image }}'
   assert_success
-  assert_output "$CUSTOM_IMAGE:$OTHER_VERSION"
+  assert_output "$(running_image "$CUSTOM_IMAGE" "$OTHER_VERSION")"
 
   # and the source is left on what it ran
   run --separate-stderr "$BIN" info "$PLUGIN" "$RETAGGED" --image-version
