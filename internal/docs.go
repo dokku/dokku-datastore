@@ -336,16 +336,7 @@ func documentedJDBC(datastore *service.Datastore) (string, string) {
 		return "", ""
 	}
 
-	scope := definition.Scope{
-		Host:     fmt.Sprintf("dokku-%s-lollipop", datastore.Properties().CommandPrefix),
-		Database: "lollipop",
-		Secret:   map[string]string{"password": "SOME_PASSWORD"},
-		Port:     map[string]int{},
-	}
-	for _, port := range datastore.Definition.Service.Ports {
-		scope.Port[port.Name] = port.Target
-	}
-
+	scope := documentedScope(datastore)
 	url, err := definition.Render(jdbc.URL, scope)
 	if err != nil {
 		return "", ""
@@ -357,6 +348,36 @@ func documentedJDBC(datastore *service.Datastore) (string, string) {
 	}
 
 	return url, username
+}
+
+// documentedScope is what the lollipop service the examples use renders its
+// templates against, as the account it was created with. No such service has to
+// exist, so nothing is read off disk and every secret is a placeholder.
+func documentedScope(datastore *service.Datastore) definition.Scope {
+	dokku := datastore.Definition.Dokku
+
+	database := dokku.Databases.NamingRule().Sanitize("lollipop")
+	if dokku.Databases != nil && !dokku.Databases.Makes() {
+		database = dokku.Databases.Default
+	}
+
+	scope := definition.Scope{
+		ServiceName:     "lollipop",
+		Host:            fmt.Sprintf("dokku-%s-lollipop", datastore.Properties().CommandPrefix),
+		Database:        database,
+		DefaultDatabase: database,
+		Scheme:          dokku.Scheme,
+		Secret:          map[string]string{},
+		Port:            map[string]int{},
+	}
+	for name := range dokku.Secrets {
+		scope.Secret[name] = "SOME_PASSWORD"
+	}
+	for _, port := range datastore.Definition.Service.Ports {
+		scope.Port[port.Name] = port.Target
+	}
+
+	return datastore.Definition.WithDefaultAccount(scope)
 }
 
 // documentedMigrates is whether any of a datastore's definitions migrates the

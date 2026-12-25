@@ -485,3 +485,31 @@ func TestOwnedTypes(t *testing.T) {
 		t.Errorf("expected only redis and mysql to be owned, got %v", owned)
 	}
 }
+
+// The jdbc example names the account the service is created with, as a link does
+func TestNewDocumentationDataJDBC(t *testing.T) {
+	clearImageEnv(t)
+
+	tests := map[string]struct {
+		url      string
+		username string
+	}{
+		"postgres": {url: "jdbc:postgresql://dokku-postgres-lollipop:5432/lollipop?user=postgres&password=SOME_PASSWORD", username: "postgres"},
+		"mysql":    {url: "jdbc:mysql://dokku-mysql-lollipop:3306/lollipop?user=mysql&password=SOME_PASSWORD", username: "mysql"},
+		"mariadb":  {url: "jdbc:mariadb://dokku-mariadb-lollipop:3306/lollipop?user=mariadb&password=SOME_PASSWORD", username: "mariadb"},
+		"redis":    {},
+	}
+
+	for name, expected := range tests {
+		t.Run(name, func(t *testing.T) {
+			data := NewDocumentationData(DocumentationDataInput{Datastore: service.Datastores[name]})
+			if data.JDBCURL != expected.url {
+				t.Errorf("expected the url %q, got %q", expected.url, data.JDBCURL)
+			}
+
+			if data.JDBCUsername != expected.username {
+				t.Errorf("expected the username %q, got %q", expected.username, data.JDBCUsername)
+			}
+		})
+	}
+}
