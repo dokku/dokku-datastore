@@ -25,7 +25,8 @@ These docs assume you are comfortable with Docker and the command line, but new 
 - [Link networks](link-networks.md) - how an app reaches a service, and running out of address pools
 - [Exposing services](exposing-services.md) - publishing a service on the host, and limiting who can reach it
 - [Connecting to services](connecting-to-services.md) - clients on the host, over ssh and from other machines
-- [Databases and users](databases-and-users.md) - sharing one service between several apps
+- [Single container usage](single-container-usage.md) - sharing one service between several apps
+- [Databases and users](databases-and-users.md) - adding databases and users to a service, and what each datastore supports
 - [Passwords](passwords.md) - choosing, changing and checking passwords
 - [Cloning and resetting](cloning-and-resetting.md) - copying a service, and emptying one
 - [Exporting and importing](exporting-and-importing.md) - moving data in and out of a service

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dokku/dokku-datastore/internal/definition"
+	"github.com/dokku/dokku-datastore/internal/hostenv"
 	"github.com/dokku/dokku-datastore/internal/service"
 )
 
@@ -729,5 +730,110 @@ func TestReadmeServiceMemory(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Every readme says how several apps can share one service, with only the
+// commands the datastore has, or that it has nothing to tell them apart by.
+func TestReadmeSharedContainer(t *testing.T) {
+	t.Setenv("DOKKU_NO_COLOR", "1")
+	clearImageEnv(t)
+
+	accounts := &fakeCommand{name: "create-user", description: "create a user", group: definition.GroupDatabasesAndUsers}
+
+	tests := map[string]struct {
+		intro   string
+		present []string
+		absent  []string
+	}{
+		"postgres": {
+			intro: "A service can hold databases and users beside its own, made with the following commands. Every user made in a service can use every database in it.",
+			present: []string{
+				"dokku postgres:create-database lollipop paintshop\ndokku postgres:create-user lollipop painter\ndokku postgres:link lollipop playground --database paintshop --user painter\n",
+				"dokku postgres:link lollipop workshop --database gallery --user curator\n```",
+				"DATABASE_URL=postgres://painter:SOME_PASSWORD@dokku-postgres-lollipop:5432/paintshop",
+				"every user can use every database",
+				"Pass `--database` to `postgres:reset`",
+				"`backup-all-databases`",
+			},
+			absent: []string{"not supported", "do not support", "numbered from 0"},
+		},
+		"redis": {
+			intro: "A service can hold users beside its own, made with the following commands. Every user made in a service can use every database in it.",
+			present: []string{
+				"dokku redis:link lollipop playground --database 1 --user painter\n",
+				"16 databases, numbered from 0",
+				"`redis:reset` deletes the data of every app.",
+			},
+			absent: []string{"create-database", "backup-all-databases"},
+		},
+		"rethinkdb": {
+			intro:   "A service can hold databases beside its own, made with the following commands. See",
+			present: []string{"dokku rethinkdb:link lollipop playground --database paintshop\n", "RethinkDB services do not support users"},
+			absent:  []string{"create-user", "--user", "backup-all-databases"},
+		},
+		"kafka": {
+			intro:   "A service can hold users beside its own, made with the following commands. Every user made in a service can use all of the data in it.",
+			present: []string{"dokku kafka:link lollipop playground --user painter\n", "Kafka services do not support databases", "`kafka:reset` deletes the data of every app."},
+			absent:  []string{"--database", "create-database"},
+		},
+		"memcached": {
+			present: []string{"within one Memcached service is not supported"},
+			absent:  []string{"```", "--database", "--user"},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			commands := helpTestCommands()
+			if test.intro != "" {
+				commands = append(commands, accounts)
+			}
+
+			readme, err := Readme(ReadmeInput{
+				Commands: commands,
+				Data:     NewDocumentationData(DocumentationDataInput{Datastore: service.Datastores[name]}),
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+
+			if !strings.Contains(readme, test.intro) {
+				t.Errorf("expected the databases and users section to open with %q", test.intro)
+			}
+
+			_, section, found := strings.Cut(readme, "### Sharing a single container between several apps\n")
+			if !found {
+				t.Fatal("expected the readme to have a section on sharing a container")
+			}
+			section, _, _ = strings.Cut(section, "\n### ")
+
+			for _, expected := range test.present {
+				if !strings.Contains(section, expected) {
+					t.Errorf("expected the section to contain %q:\n%s", expected, section)
+				}
+			}
+
+			for _, unexpected := range test.absent {
+				if strings.Contains(section, unexpected) {
+					t.Errorf("expected the section not to contain %q:\n%s", unexpected, section)
+				}
+			}
+		})
+	}
+}
+
+// Under a plugin serving every datastore the section names that plugin's commands
+func TestReadmeSharedContainerUnderANamespace(t *testing.T) {
+	clearImageEnv(t)
+	hostenv.SetCommandNamespace("datastore")
+	t.Cleanup(func() {
+		hostenv.SetCommandNamespace("")
+	})
+
+	data := NewDocumentationData(DocumentationDataInput{Datastore: service.Datastores["postgres"]})
+	section := strings.Join(readmeSharedContainer(data), "\n\n")
+	if expected := "dokku datastore:link postgres lollipop playground --database paintshop --user painter"; !strings.Contains(section, expected) {
+		t.Errorf("expected the section to contain %q:\n%s", expected, section)
 	}
 }

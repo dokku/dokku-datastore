@@ -1,6 +1,6 @@
 # Databases and users
 
-A service is created with one database and one user. You can add more, so that several apps share one container instead of each needing a service, and the memory, of its own.
+A service is created with one database and one user. You can add more, so that several apps share one container instead of each needing a service, and the memory, of its own. See [single container usage](single-container-usage.md) for when to share a service, and an example with two apps.
 
 ## Giving an app its own database
 
@@ -122,6 +122,7 @@ Only databases a server uses for itself are reserved. A default database that wo
 
 ## See also
 
+- [Single container usage](single-container-usage.md) - running several apps on one service
 - [Linking apps](linking-apps.md) - the variables a link sets
 - [Exporting and importing](exporting-and-importing.md) - moving one database, or all of them
 - [Cloning and resetting](cloning-and-resetting.md) - copying a service with its databases and users

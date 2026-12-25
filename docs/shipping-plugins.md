@@ -47,6 +47,8 @@ dokku-datastore trigger-help redis redis:help
 dokku-datastore trigger-help redis redis:help create
 ```
 
+The readme says how several apps can [share a single container](single-container-usage.md), with the commands and urls of its own datastore, or that the datastore does not support it.
+
 To add to the readme, put text about one command in the plugin's `docs/<command>.md`, or a [section](writing-definitions.md#readme-sections) in the definition.
 
 ## See also

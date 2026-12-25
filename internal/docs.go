@@ -180,6 +180,10 @@ type DocumentationData struct {
 	// app can be linked as
 	Users bool
 
+	// SharedLinks are two apps linked to one service, each on a database, as a
+	// user, or both, of its own. Empty for a datastore that has neither to give.
+	SharedLinks []DocumentedLink
+
 	// License is the terms the datastore's image runs under, which creating a
 	// service accepts, as its newest definition declares them. Nil for a
 	// datastore whose image asks for nothing.
@@ -214,6 +218,16 @@ type DocumentedMigration struct {
 	From  string
 	To    string
 	Image string
+}
+
+// DocumentedLink is an app linked to the lollipop service the examples use, on
+// a database and as a user made for it, and the url the link sets. Database and
+// User are each empty for a datastore that has none.
+type DocumentedLink struct {
+	App      string
+	Database string
+	User     string
+	URL      string
 }
 
 // DocumentationDataInput is the input for the NewDocumentationData function
@@ -302,6 +316,7 @@ func NewDocumentationData(input DocumentationDataInput) DocumentationData {
 
 		DatabaseNameRule: databases.NamingRule().Rule(),
 		Users:            input.Datastore.SupportsUsers(),
+		SharedLinks:      documentedSharedLinks(input.Datastore),
 
 		License: documentedLicense(input.Datastore),
 	}
@@ -336,16 +351,7 @@ func documentedJDBC(datastore *service.Datastore) (string, string) {
 		return "", ""
 	}
 
-	scope := definition.Scope{
-		Host:     fmt.Sprintf("dokku-%s-lollipop", datastore.Properties().CommandPrefix),
-		Database: "lollipop",
-		Secret:   map[string]string{"password": "SOME_PASSWORD"},
-		Port:     map[string]int{},
-	}
-	for _, port := range datastore.Definition.Service.Ports {
-		scope.Port[port.Name] = port.Target
-	}
-
+	scope := documentedScope(datastore)
 	url, err := definition.Render(jdbc.URL, scope)
 	if err != nil {
 		return "", ""
@@ -357,6 +363,81 @@ func documentedJDBC(datastore *service.Datastore) (string, string) {
 	}
 
 	return url, username
+}
+
+// documentedScope is what the lollipop service the examples use renders its
+// templates against, as the account it was created with. No such service has to
+// exist, so nothing is read off disk and every secret is a placeholder.
+func documentedScope(datastore *service.Datastore) definition.Scope {
+	dokku := datastore.Definition.Dokku
+
+	database := dokku.Databases.NamingRule().Sanitize("lollipop")
+	if dokku.Databases != nil && !dokku.Databases.Makes() {
+		database = dokku.Databases.Default
+	}
+
+	scope := definition.Scope{
+		ServiceName:     "lollipop",
+		Host:            fmt.Sprintf("dokku-%s-lollipop", datastore.Properties().CommandPrefix),
+		Database:        database,
+		DefaultDatabase: database,
+		Scheme:          dokku.Scheme,
+		Secret:          map[string]string{},
+		Port:            map[string]int{},
+	}
+	for name := range dokku.Secrets {
+		scope.Secret[name] = "SOME_PASSWORD"
+	}
+	for _, port := range datastore.Definition.Service.Ports {
+		scope.Port[port.Name] = port.Target
+	}
+
+	return datastore.Definition.WithDefaultAccount(scope)
+}
+
+// documentedSharedLinks are two apps sharing the lollipop service, with the url
+// each is given rendered from the definition, so that the documentation shows
+// what the links really set. Nil for a datastore with neither databases nor
+// users to tell the apps apart by.
+func documentedSharedLinks(datastore *service.Datastore) []DocumentedLink {
+	databases := datastore.Definition.Dokku.Databases
+	if databases == nil && !datastore.SupportsUsers() {
+		return nil
+	}
+
+	links := []DocumentedLink{
+		{App: "playground", Database: "paintshop", User: "painter"},
+		{App: "workshop", Database: "gallery", User: "curator"},
+	}
+	for i := range links {
+		link := &links[i]
+		scope := documentedScope(datastore)
+
+		switch {
+		case databases == nil:
+			link.Database = ""
+		case !databases.Makes():
+			link.Database = strconv.Itoa(i + 1)
+		}
+		if link.Database != "" {
+			scope.Database = link.Database
+		}
+
+		if datastore.SupportsUsers() {
+			scope.Username = link.User
+			scope.Password = "SOME_PASSWORD"
+		} else {
+			link.User = ""
+		}
+
+		url, err := definition.Render(datastore.Definition.Dokku.DSN, scope)
+		if err != nil {
+			return nil
+		}
+		link.URL = url
+	}
+
+	return links
 }
 
 // documentedMigrates is whether any of a datastore's definitions migrates the

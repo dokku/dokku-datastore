@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/dokku/dokku-datastore/internal/service"
 )
 
 // cliBinary is the binary the cli tests run, built once by TestMain
@@ -342,5 +344,30 @@ func TestCommandReferenceDocumentsEveryCommandAndFlag(t *testing.T) {
 				t.Errorf("[docs] docs/command-reference.md does not document %s %s", name, flag[1])
 			}
 		}
+	}
+}
+
+// Every datastore's readme renders with the commands the binary really has. A
+// definition's own sections are templates only the readme renders, so nothing
+// else says when one names a field that does not exist.
+func TestReadmeRendersForEveryDatastore(t *testing.T) {
+	for name := range service.Datastores {
+		t.Run(name, func(t *testing.T) {
+			result := runCLI(t, nil, "readme", name, "--plugin-dir", t.TempDir())
+			if result.code != 0 {
+				t.Fatalf("[readme] expected exit code 0, got %d: %s", result.code, result.stderr)
+			}
+
+			for _, unexpected := range []string{"{{", "<no value>"} {
+				if strings.Contains(result.stdout, unexpected) {
+					t.Errorf("[readme] expected no %q in the readme", unexpected)
+				}
+			}
+
+			// supported or not, every readme says whether apps can share a service
+			if count := strings.Count(result.stdout, "\n### Sharing a single container between several apps\n"); count != 1 {
+				t.Errorf("[readme] expected one section on sharing a container, got %d", count)
+			}
+		})
 	}
 }

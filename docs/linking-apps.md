@@ -106,6 +106,7 @@ Dokku has no trigger before it restarts an image it has already released. `ps:re
 ## See also
 
 - [Link networks](link-networks.md) - how the app reaches the service
+- [Single container usage](single-container-usage.md) - linking several apps to one service
 - [Databases and users](databases-and-users.md) - linking an app to its own database in a shared service
 - [Passwords](passwords.md) - how a new password reaches linked apps
 - [Command reference](command-reference.md#link) - every flag `link` takes
