@@ -122,6 +122,11 @@ var templateFuncs = template.FuncMap{
 	// urlescape percent-encodes a value for a url userinfo field, so a password
 	// containing a colon or an at sign cannot reshape the dsn
 	"urlescape": url.QueryEscape,
+
+	// fields splits a space separated argument, such as the users a database
+	// is granted to, so that a command run without a shell can still act on
+	// each of them. It reads nothing but the value it is given.
+	"fields": strings.Fields,
 }
 
 // Render fills one template in against a scope.

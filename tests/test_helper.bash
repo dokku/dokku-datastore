@@ -251,6 +251,19 @@ untag_custom_image() {
   docker image rm "$CUSTOM_IMAGE:${1:-$CUSTOM_IMAGE_VERSION}" >/dev/null 2>/dev/null || true
 }
 
+# the image a service created on the image and version given runs. That is
+# the image itself, unless the definition's Dockerfile does more than name its
+# base, in which case the service runs an image built on top of it, tagged for
+# the definition and the version
+running_image() {
+  if grep -Eqv '^[[:space:]]*(#|$|FROM |ARG )' "$DEFINITION_ROOT/Dockerfile"; then
+    echo "dokku/datastore-$DEFINITION:$2"
+    return
+  fi
+
+  echo "$1:$2"
+}
+
 # whether this definition declares a secret that the environment variable,
 # and so the flag handed down under it, sets
 declares_secret() {
