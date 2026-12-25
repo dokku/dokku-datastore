@@ -61,7 +61,7 @@ dokku-datastore links postgres lollipop
 
 ## Datastores that work differently
 
-What an app can be given depends on the datastore. The [support table](databases-and-users.md#what-each-datastore-supports) lists each one.
+The steps above work the same way on cassandra, clickhouse, couchdb, documentdb, gel, mariadb, mongo, mysql, omnisci, rabbitmq and seaweedfs as they do on Postgres. The datastores below support only part of them, or none. The [support table](databases-and-users.md#what-each-datastore-supports) lists each one.
 
 ### Numbered databases
 
@@ -93,9 +93,9 @@ dokku-datastore create-user kafka lollipop painter
 dokku-datastore link kafka lollipop playground --user painter
 ```
 
-### Neither
+### Neither databases nor users
 
-Any other datastore, such as memcached or elasticsearch, has neither. Every app linked to one service is given the same url and shares everything in it, so create a service for each app that needs to be kept apart.
+Elasticmq, elasticsearch, etcd, graphite, meilisearch, memcached, nats, neo4j, pushpin, qdrant and typesense have neither databases nor users to give an app. Every app linked to one service is given the same url and shares everything in it, so create a service for each app that needs to be kept apart.
 
 ## What the apps share
 
