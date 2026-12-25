@@ -46,9 +46,9 @@ var ErrAddressPoolsExhausted = errors.New("docker has no address pool left to cr
 // once every subnet of its address pools is in use
 const addressPoolsExhaustedMessage = "all predefined address pools have been fully subnetted"
 
-// LinkNetworksReadme is the readme section that explains link networks and how
-// to give docker more address pools for them
-const LinkNetworksReadme = "https://github.com/dokku/dokku-datastore#link-networks"
+// LinkNetworksReadme is the section of the docs that explains how to give docker
+// more address pools for link networks
+const LinkNetworksReadme = "https://github.com/dokku/dokku-datastore/blob/main/docs/link-networks.md#running-out-of-address-pools"
 
 // addressPoolsError explains how to give docker more address pools. Changing
 // default-address-pools needs docker restarted, since a reload does not apply

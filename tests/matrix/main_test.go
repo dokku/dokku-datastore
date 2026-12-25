@@ -163,6 +163,7 @@ func TestSelection(t *testing.T) {
 		"paths no integration test depends on": {
 			changed: []string{
 				".github/dependabot.yml", ".gitignore", "Dockerfile", "Dockerfile.hub", "LICENSE", "Makefile", "README.md",
+				"docs/docs.yaml", "docs/getting-started.md",
 				"internal/create_test.go", "internal/render/testdata/container_args.golden", "tests/sdk.bats", "tests/sdk/plugin/main.go",
 			},
 		},
