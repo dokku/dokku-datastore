@@ -168,7 +168,8 @@ archive_databases() {
   local escaped listing names
 
   listing="$(unzip -l "$BACKUP_FILE")" || return 1
-  names="$(awk '$4 ~ /^metadata\/[^\/]+\.sql$/ { name = $4; sub(/^metadata\//, "", name); sub(/\.sql$/, "", name); print name }' <<EOF
+  names="$(
+    awk '$4 ~ /^metadata\/[^\/]+\.sql$/ { name = $4; sub(/^metadata\//, "", name); sub(/\.sql$/, "", name); print name }' <<EOF
 $listing
 EOF
   )" || return 1
