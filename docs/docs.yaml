@@ -30,6 +30,7 @@ docs:
   - link-networks.md
   - exposing-services.md
   - connecting-to-services.md
+  - single-container-usage.md
   - databases-and-users.md
   - passwords.md
   - cloning-and-resetting.md

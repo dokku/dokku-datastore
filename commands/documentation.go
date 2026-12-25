@@ -1604,7 +1604,7 @@ func (c *CreateUserCommand) Usage() string {
 func (c *CreateUserCommand) Documentation() string {
 	return `create a user named 'painter' in the running 'lollipop' service, with a generated password
 dokku {{.Command "create-user"}} lollipop painter
-the user is given access to {{if .Databases}}every database the service holds, and to every database made in it later{{else}}all of the data in the service{{end}}.
+the user is given access to {{if .MakesDatabases}}every database the service holds, and to every database made in it later{{else if .Databases}}every database the service holds{{else}}all of the data in the service{{end}}.
 a password of your own may be given instead.
 it may only contain letters, digits, '.', '_', '~' and '-'.
 dokku {{.Command "create-user"}} lollipop painter SOME_PASSWORD

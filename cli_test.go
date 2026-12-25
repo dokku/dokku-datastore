@@ -363,6 +363,11 @@ func TestReadmeRendersForEveryDatastore(t *testing.T) {
 					t.Errorf("[readme] expected no %q in the readme", unexpected)
 				}
 			}
+
+			// supported or not, every readme says whether apps can share a service
+			if count := strings.Count(result.stdout, "\n### Sharing a single container between several apps\n"); count != 1 {
+				t.Errorf("[readme] expected one section on sharing a container, got %d", count)
+			}
 		})
 	}
 }

@@ -3,6 +3,7 @@ package internal
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/dokku/dokku-datastore/internal/definition"
@@ -509,6 +510,50 @@ func TestNewDocumentationDataJDBC(t *testing.T) {
 
 			if data.JDBCUsername != expected.username {
 				t.Errorf("expected the username %q, got %q", expected.username, data.JDBCUsername)
+			}
+		})
+	}
+}
+
+// The urls two apps sharing a service are documented with are the ones their
+// links would set, and a datastore with nothing to tell them apart by has none
+func TestNewDocumentationDataSharedLinks(t *testing.T) {
+	clearImageEnv(t)
+
+	tests := map[string][]DocumentedLink{
+		"postgres": {
+			{App: "playground", Database: "paintshop", User: "painter", URL: "postgres://painter:SOME_PASSWORD@dokku-postgres-lollipop:5432/paintshop"},
+			{App: "workshop", Database: "gallery", User: "curator", URL: "postgres://curator:SOME_PASSWORD@dokku-postgres-lollipop:5432/gallery"},
+		},
+		// every account authenticates against the service's own database
+		"mongo": {
+			{App: "playground", Database: "paintshop", User: "painter", URL: "mongodb://painter:SOME_PASSWORD@dokku-mongo-lollipop:27017/paintshop?authSource=lollipop"},
+			{App: "workshop", Database: "gallery", User: "curator", URL: "mongodb://curator:SOME_PASSWORD@dokku-mongo-lollipop:27017/gallery?authSource=lollipop"},
+		},
+		"clickhouse": {
+			{App: "playground", Database: "paintshop", User: "painter", URL: "clickhouse://painter:SOME_PASSWORD@dokku-clickhouse-lollipop:9000/paintshop"},
+			{App: "workshop", Database: "gallery", User: "curator", URL: "clickhouse://curator:SOME_PASSWORD@dokku-clickhouse-lollipop:9000/gallery"},
+		},
+		"redis": {
+			{App: "playground", Database: "1", User: "painter", URL: "redis://painter:SOME_PASSWORD@dokku-redis-lollipop:6379/1"},
+			{App: "workshop", Database: "2", User: "curator", URL: "redis://curator:SOME_PASSWORD@dokku-redis-lollipop:6379/2"},
+		},
+		"kafka": {
+			{App: "playground", User: "painter", URL: "kafka://painter:SOME_PASSWORD@dokku-kafka-lollipop:9092"},
+			{App: "workshop", User: "curator", URL: "kafka://curator:SOME_PASSWORD@dokku-kafka-lollipop:9092"},
+		},
+		"rethinkdb": {
+			{App: "playground", Database: "paintshop", URL: "rethinkdb://dokku-rethinkdb-lollipop:28015/paintshop"},
+			{App: "workshop", Database: "gallery", URL: "rethinkdb://dokku-rethinkdb-lollipop:28015/gallery"},
+		},
+		"memcached": nil,
+	}
+
+	for name, expected := range tests {
+		t.Run(name, func(t *testing.T) {
+			data := NewDocumentationData(DocumentationDataInput{Datastore: service.Datastores[name]})
+			if !slices.Equal(data.SharedLinks, expected) {
+				t.Errorf("expected %+v, got %+v", expected, data.SharedLinks)
 			}
 		})
 	}

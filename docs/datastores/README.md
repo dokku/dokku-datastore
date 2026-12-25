@@ -36,7 +36,7 @@ What each datastore supports, and a page for those that behave differently enoug
 | [Valkey](valkey.md) | `valkey` | yes | yes | no |
 | [VerneMQ](vernemq.md) | `vernemq` | no | no | yes |
 
-A datastore with no `export` cannot be cloned or backed up either. The [databases and users](../databases-and-users.md#what-each-datastore-supports) guide lists which hold more than one database or user.
+A datastore with no `export` cannot be cloned or backed up either. The [databases and users](../databases-and-users.md#what-each-datastore-supports) guide lists which hold more than one database or user, and [single container usage](../single-container-usage.md) shows how to share one service between apps.
 
 ## Certificates
 

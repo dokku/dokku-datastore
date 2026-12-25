@@ -73,7 +73,8 @@ See the [command reference](docs/command-reference.md) for all flags and options
 - [Link networks](docs/link-networks.md) - how an app reaches a service, and running out of address pools
 - [Exposing services](docs/exposing-services.md) - publishing a service on the host, and limiting who can reach it
 - [Connecting to services](docs/connecting-to-services.md) - clients on the host, over ssh and from other machines
-- [Databases and users](docs/databases-and-users.md) - sharing one service between several apps
+- [Single container usage](docs/single-container-usage.md) - sharing one service between several apps
+- [Databases and users](docs/databases-and-users.md) - adding databases and users to a service, and what each datastore supports
 - [Passwords](docs/passwords.md) - choosing, changing and checking passwords
 - [Cloning and resetting](docs/cloning-and-resetting.md) - copying a service, and emptying one
 - [Exporting and importing](docs/exporting-and-importing.md) - moving data in and out of a service

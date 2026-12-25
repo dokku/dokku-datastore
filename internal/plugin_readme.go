@@ -20,10 +20,12 @@ import (
 // out of date, which is how it came to say 0.19 while the code needed 0.38.
 const DokkuVersion = "0.35.x+"
 
-// readmeSections are the readme usage sections, in the order they are written
-// out, along with the prose that introduces each one
+// sharedContainerTitle heads the section on several apps using one service
+const sharedContainerTitle = "Sharing a single container between several apps"
+
 // readmeSections are the readme's usage sections, in the order they are written,
-// each with the order of the commands inside it.
+// each with the order of the commands inside it. An intro is a template, as the
+// documentation of a command is.
 //
 // Commands is the order, not the membership: which section a command belongs to
 // is the command's own answer, from Group(). A command in a section but not named
@@ -64,7 +66,9 @@ var readmeSections = []struct {
 		Group: definition.GroupDatabasesAndUsers,
 		Title: "Databases and Users",
 		Intro: []string{
-			"A service runs in a container of its own. Several apps can share one service, and the memory its container uses, by each being linked to a database or user of its own within it, made with the following commands. Every user made in a service can use every database in it.",
+			"A service can hold {{if .MakesDatabases}}databases{{if .Users}} and users{{end}}{{else}}users{{end}} beside its own, made with the following commands. " +
+				"{{if .Users}}Every user made in a service can use {{if .Databases}}every database{{else}}all of the data{{end}} in it. {{end}}" +
+				"See [sharing a single container](#sharing-a-single-container-between-several-apps) for how to use them to run more than one app on a service.",
 		},
 		Commands: []string{"create-database", "destroy-database", "create-user", "destroy-user", "set-user-password"},
 	},
@@ -310,7 +314,14 @@ func readmeUsage(input ReadmeInput) ([]string, error) {
 		}
 
 		sections = append(sections, "### "+section.Title)
-		sections = append(sections, section.Intro...)
+		for _, paragraph := range section.Intro {
+			intro, err := RenderDocumentation(paragraph, input.Data)
+			if err != nil {
+				return nil, err
+			}
+
+			sections = append(sections, intro)
+		}
 
 		for _, c := range commands {
 			documentation, err := readmeCommand(c, input)
@@ -322,6 +333,7 @@ func readmeUsage(input ReadmeInput) ([]string, error) {
 		}
 	}
 
+	sections = append(sections, readmeSharedContainer(input.Data)...)
 	sections = append(sections, readmeSettableProperties(input.Data)...)
 	sections = append(sections, readmeExposeLimits(input.Data)...)
 	sections = append(sections, readmeExposeMode(input.Data)...)
@@ -444,6 +456,83 @@ func readmeDockerPull(data DocumentationData) []string {
 			"`stderr` output.", data.Command("set")),
 		"Please ensure the proper images are in place when `docker image pull` is disabled.",
 	}
+}
+
+// readmeSharedContainer explains running several apps on one service, with the
+// commands and urls of two apps sharing one, or says that the datastore has
+// nothing to tell the apps apart by
+func readmeSharedContainer(data DocumentationData) []string {
+	heading := "### " + sharedContainerTitle
+	if len(data.SharedLinks) == 0 {
+		return []string{
+			heading,
+			fmt.Sprintf("Giving each app a database or a user of its own within one %s service is not supported. "+
+				"Every app linked to a service is given the same url and shares everything in it, so create a service, which is a container of its own, for each app that needs to be kept apart.", data.Title),
+		}
+	}
+
+	// what each app is given of its own
+	own := "user"
+	switch {
+	case data.Databases && data.Users:
+		own = "database and user"
+	case data.Databases:
+		own = "database"
+	}
+
+	commands := []string{}
+	urls := []string{}
+	for _, link := range data.SharedLinks {
+		commands = append(commands, fmt.Sprintf("# %s, with a %s of its own", link.App, own))
+
+		flags := ""
+		if link.Database != "" {
+			flags += " --database " + link.Database
+			if data.MakesDatabases {
+				commands = append(commands, fmt.Sprintf("dokku %s lollipop %s", data.Command("create-database"), link.Database))
+			}
+		}
+		if link.User != "" {
+			flags += " --user " + link.User
+			commands = append(commands, fmt.Sprintf("dokku %s lollipop %s", data.Command("create-user"), link.User))
+		}
+		commands = append(commands, fmt.Sprintf("dokku %s lollipop %s%s", data.Command("link"), link.App, flags), "")
+
+		urls = append(urls, "# "+link.App, fmt.Sprintf("%s_URL=%s", data.DefaultAlias, link.URL))
+	}
+
+	sections := []string{
+		heading,
+		fmt.Sprintf("Each service is a single container. Rather than running a container for every app, several apps can be linked to one service, each with a %s of its own:", own),
+		"```shell\n" + strings.TrimSpace(strings.Join(commands, "\n")) + "\n```",
+		"Each app is then given a url of its own:",
+		"```\n" + strings.Join(urls, "\n") + "\n```",
+	}
+
+	if data.FixedDatabases > 0 {
+		sections = append(sections, fmt.Sprintf("A service has %d databases, numbered from 0, so there are none to create. An app linked without `--database` uses database 0.", data.FixedDatabases))
+	}
+
+	switch {
+	case data.Databases && data.Users:
+		sections = append(sections, "This keeps apps out of each other's way, but does not secure them from each other, since every user can use every database in the service.")
+	case data.Databases:
+		sections = append(sections, fmt.Sprintf("This keeps apps out of each other's way, but does not secure them from each other. %s services do not support users, so every app connects the same way and can use every database in the service.", data.Title))
+	default:
+		sections = append(sections, fmt.Sprintf("Only the login is separate. %s services do not support databases, so every user can use all of the data in the service, and the apps have to use different names for what they keep in it.", data.Title))
+	}
+
+	shared := fmt.Sprintf("The apps also share the container itself: its version, its memory, and every `%s`, `%s` and `%s`. ", data.Command("stop"), data.Command("restart"), data.Command("upgrade"))
+	if data.MakesDatabases {
+		shared += fmt.Sprintf("Pass `--database` to `%s` to empty the database of one app.", data.Command("reset"))
+		if data.Backups && data.AllDatabases {
+			shared += fmt.Sprintf(" A backup only holds the database named for the service unless the `backup-all-databases` property is set to `true` with `dokku %s`.", data.Command("set"))
+		}
+	} else {
+		shared += fmt.Sprintf("`%s` deletes the data of every app.", data.Command("reset"))
+	}
+
+	return append(sections, shared)
 }
 
 // readmeSettableProperties lists every property the set command takes for the

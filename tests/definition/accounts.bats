@@ -6,6 +6,9 @@ load ../test_helper
 
 APP="ci-accounts-app"
 
+# a second app, sharing the service with the first
+OTHER_APP="ci-accounts-other-app"
+
 # the config variable a link sets by default
 ALIAS="$(awk '/^  alias:/ { print $2; exit }' "$DEFINITION_ROOT/docker-compose.yml")_URL"
 
@@ -18,7 +21,7 @@ HAS_USERS="$(awk '/^  users:/ { print "true"; exit }' "$DEFINITION_ROOT/docker-c
 
 setup_file() {
   datastore_setup_file
-  fake_dokku_setup "$APP"
+  fake_dokku_setup "$APP" "$OTHER_APP"
   create_service "$SERVICE"
 }
 
@@ -26,11 +29,13 @@ teardown_file() {
   # a failed test can leave the app linked, and a linked service is not
   # destroyed, which would leave its container behind
   "$BIN" unlink "$PLUGIN" "$SERVICE" "$APP" --no-restart >/dev/null 2>/dev/null || true
+  "$BIN" unlink "$PLUGIN" "$SERVICE" "$OTHER_APP" --no-restart >/dev/null 2>/dev/null || true
   datastore_teardown_file "$SERVICE-copy" "$SERVICE"
 }
 
 setup() {
   echo '{}' >"$FAKE_CONFIG_ROOT/$APP.json"
+  echo '{}' >"$FAKE_CONFIG_ROOT/$OTHER_APP.json"
 }
 
 accounts_or_skip() {
@@ -81,7 +86,7 @@ user_password() {
 }
 
 app_url() {
-  jq -r --arg key "$ALIAS" '.[$key]' "$FAKE_CONFIG_ROOT/$APP.json"
+  jq -r --arg key "$ALIAS" '.[$key]' "$FAKE_CONFIG_ROOT/${1:-$APP}.json"
 }
 
 @test "($DEFINITION) a datastore without them has no databases or users commands" {
@@ -469,4 +474,114 @@ app_url() {
   run "$(probe_path)" read-as "$SERVICE-copy" "$user" "$password" "$database"
   assert_success
   assert_output "known"
+}
+
+# the steps the readme and docs/single-container-usage.md give for running two
+# apps on one service
+@test "($DEFINITION) two apps share the service, each on a database and user of its own" {
+  accounts_or_skip
+
+  local flags=() other_flags=()
+  local database other_database user other_user password other_password
+  database="$(default_database)"
+  other_database="$database"
+  user="$(default_user)"
+  other_user="$user"
+  password="$(default_password)"
+  other_password="$password"
+
+  if [[ "$MAKES_DATABASES" == "true" ]]; then
+    database=easel
+    other_database=canvas
+    for name in "$database" "$other_database"; do
+      run "$BIN" create-database "$PLUGIN" "$SERVICE" "$name"
+      assert_success
+    done
+  elif [[ -n "$FIXED_DATABASES" ]]; then
+    database=1
+    other_database=2
+  fi
+  if [[ -n "$MAKES_DATABASES$FIXED_DATABASES" ]]; then
+    flags+=(--database "$database")
+    other_flags+=(--database "$other_database")
+  fi
+
+  if [[ "$HAS_USERS" == "true" ]]; then
+    user=framer
+    other_user=gilder
+    for name in "$user" "$other_user"; do
+      run "$BIN" create-user "$PLUGIN" "$SERVICE" "$name"
+      assert_success
+    done
+    password="$(user_password "$user")"
+    other_password="$(user_password "$other_user")"
+    flags+=(--user "$user")
+    other_flags+=(--user "$other_user")
+  fi
+
+  run "$BIN" link "$PLUGIN" "$SERVICE" "$APP" --no-restart "${flags[@]}"
+  assert_success
+  run "$BIN" link "$PLUGIN" "$SERVICE" "$OTHER_APP" --no-restart "${other_flags[@]}"
+  assert_success
+
+  local url other_url
+  url="$(app_url)"
+  other_url="$(app_url "$OTHER_APP")"
+  [[ "$url" != "$other_url" ]]
+  if [[ -n "$MAKES_DATABASES$FIXED_DATABASES" ]]; then
+    [[ "$url" == *"/$database"* ]]
+    [[ "$other_url" == *"/$other_database"* ]]
+  fi
+  if [[ "$HAS_USERS" == "true" ]]; then
+    [[ "$url" == *"$user:$password@"* ]]
+    [[ "$other_url" == *"$other_user:$other_password@"* ]]
+  fi
+
+  run "$(probe_path)" write-as "$SERVICE" "$user" "$password" "$database"
+  assert_success
+
+  # what one app writes is only out of the other's way in a database of its own
+  if [[ -n "$MAKES_DATABASES$FIXED_DATABASES" ]]; then
+    run "$(probe_path)" read-as "$SERVICE" "$other_user" "$other_password" "$other_database"
+    refute_output "known"
+  fi
+
+  run "$(probe_path)" write-as "$SERVICE" "$other_user" "$other_password" "$other_database"
+  assert_success
+  run "$(probe_path)" read-as "$SERVICE" "$other_user" "$other_password" "$other_database"
+  assert_success
+  assert_output "known"
+
+  # emptying one app's database leaves the other's alone
+  if [[ "$MAKES_DATABASES" == "true" && -n "$(awk '/^    reset:/ { print "true"; exit }' "$DEFINITION_ROOT/docker-compose.yml")" ]]; then
+    run "$BIN" reset "$PLUGIN" "$SERVICE" --database "$database" --force
+    assert_success
+    run "$(probe_path)" read-as "$SERVICE" "$other_user" "$other_password" "$other_database"
+    assert_success
+    assert_output "known"
+  fi
+
+  # unlinking one app leaves the other linked as it was
+  run "$BIN" unlink "$PLUGIN" "$SERVICE" "$APP" --no-restart
+  assert_success
+  run app_url
+  assert_output "null"
+  run app_url "$OTHER_APP"
+  assert_output "$other_url"
+
+  run "$BIN" unlink "$PLUGIN" "$SERVICE" "$OTHER_APP" --no-restart
+  assert_success
+
+  if [[ "$MAKES_DATABASES" == "true" ]]; then
+    for name in "$database" "$other_database"; do
+      run "$BIN" destroy-database "$PLUGIN" "$SERVICE" "$name" --force
+      assert_success
+    done
+  fi
+  if [[ "$HAS_USERS" == "true" ]]; then
+    for name in "$user" "$other_user"; do
+      run "$BIN" destroy-user "$PLUGIN" "$SERVICE" "$name" --force
+      assert_success
+    done
+  fi
 }

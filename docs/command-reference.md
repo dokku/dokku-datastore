@@ -767,7 +767,7 @@ dokku-datastore reexpose redis lollipop
 
 ## Database and user commands
 
-A service can hold databases and users beside its own. See [databases and users](databases-and-users.md).
+A service can hold databases and users beside its own. See [databases and users](databases-and-users.md), and [single container usage](single-container-usage.md) for sharing a service between apps.
 
 ### create-database
 
