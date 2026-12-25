@@ -1,6 +1,6 @@
 # Single container usage
 
-A service is a single container. You can run one for each app, or link several apps to the same service and give each a database and a user of its own. This page covers when to share a service and how to set it up. [Databases and users](databases-and-users.md) covers the commands in full.
+A service is a single container. You can run one for each app, or link several apps to the same service, either all on its own database or each with a database and a user of its own. This page covers when to share a service and how to set it up. [Databases and users](databases-and-users.md) covers the commands in full.
 
 ## When to share a container
 
@@ -10,6 +10,18 @@ Every service has a container, and the memory that takes, of its own. Sharing on
 - The apps need different versions or settings.
 - An upgrade or a restart for one app should not interrupt the others.
 - One app is busy enough to slow the others down.
+
+## Linking every app to the service's own database
+
+Separate databases and users are optional. A service is created with a database and a user of its own, and an app linked without `--database` or `--user` is given those:
+
+```shell
+dokku-datastore create postgres lollipop
+dokku-datastore link postgres lollipop playground
+dokku-datastore link postgres lollipop workshop
+```
+
+Both apps are given the same url, with the same credentials, and work on the same data. This suits apps that are meant to share data, such as a site and its worker. Apps that are not can overwrite each other's data when they use the same names, such as two apps that each have a `users` table, so give those a database each.
 
 ## Giving each app its own database and user
 
