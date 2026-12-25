@@ -135,7 +135,7 @@ func untested(changed string) bool {
 		return true
 	}
 
-	if strings.HasPrefix(changed, ".github/") || strings.HasPrefix(changed, "tests/sdk/") || changed == "tests/sdk.bats" {
+	if strings.HasPrefix(changed, ".github/") || strings.HasPrefix(changed, "docs/") || strings.HasPrefix(changed, "tests/sdk/") || changed == "tests/sdk.bats" {
 		return true
 	}
 

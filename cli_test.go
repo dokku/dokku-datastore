@@ -291,3 +291,56 @@ func TestCLIColorFollowsTheFramework(t *testing.T) {
 		}
 	}
 }
+
+// Every command and flag the binary has is in the command reference, which is
+// written by hand and so would otherwise fall behind
+func TestCommandReferenceDocumentsEveryCommandAndFlag(t *testing.T) {
+	contents, err := os.ReadFile(filepath.Join("docs", "command-reference.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// each command has a section of its own, and the flags every command takes
+	// have one they share
+	sections := map[string]string{}
+	for _, section := range regexp.MustCompile(`(?m)^#{2,3} `).Split(string(contents), -1) {
+		heading, body, _ := strings.Cut(section, "\n")
+		sections[heading] = body
+	}
+
+	shared, ok := sections["Flags every command takes"]
+	if !ok {
+		t.Fatal("[docs] expected a section on the flags every command takes")
+	}
+
+	help := runCLI(t, nil, "--help")
+	_, listing, _ := strings.Cut(help.stdout, "COMMANDS\n")
+	listing, _, _ = strings.Cut(listing, "\n\n")
+	commands := regexp.MustCompile(`(?m)^  ([a-z][a-z-]*)`).FindAllStringSubmatch(listing, -1)
+	if len(commands) < len(cliInterface) {
+		t.Fatalf("[docs] expected at least %d commands in --help, got %d", len(cliInterface), len(commands))
+	}
+
+	flagPattern := regexp.MustCompile(`(?m)^ +(?:-[a-zA-Z], )?(--[a-z][a-z-]*)`)
+	for _, command := range commands {
+		name := command[1]
+		section, ok := sections[name]
+		if !ok {
+			t.Errorf("[docs] docs/command-reference.md has no section for %s", name)
+			continue
+		}
+
+		_, options, _ := strings.Cut(runCLI(t, nil, name, "--help").stdout, "OPTIONS\n")
+		flags := flagPattern.FindAllStringSubmatch(options, -1)
+		if len(flags) == 0 {
+			t.Errorf("[docs] expected %s --help to list flags", name)
+		}
+
+		for _, flag := range flags {
+			documented := regexp.MustCompile("`" + regexp.QuoteMeta(flag[1]) + "[` ]")
+			if !documented.MatchString(section) && !documented.MatchString(shared) {
+				t.Errorf("[docs] docs/command-reference.md does not document %s %s", name, flag[1])
+			}
+		}
+	}
+}
