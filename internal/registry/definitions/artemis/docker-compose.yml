@@ -246,7 +246,7 @@ x-dokku:
         the port in the url speaks every protocol {{.Title}} does: core, amqp 1.0, openwire, stomp and mqtt.
         most clients do not read their settings from a url, so an app takes the host, user and password out of it.
         an app whose client does read one can be given another scheme by setting it before the service is linked:
-        dokku config:set playground {{.Variable}}_DATABASE_SCHEME=amqp
+        dokku config:set playground {{.PluginVariable}}_DATABASE_SCHEME=amqp
         amqp, stomp and mqtt are also served on ports 5672, 61613 and 1883, and the web console on port 8161, for the service's own account.
 
     - title: Encrypting connections with TLS
