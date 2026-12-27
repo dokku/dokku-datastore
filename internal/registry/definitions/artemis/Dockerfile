@@ -1,1 +1,1 @@
-FROM apache/artemis:2.57.0
+FROM apache/artemis:2.58.0
