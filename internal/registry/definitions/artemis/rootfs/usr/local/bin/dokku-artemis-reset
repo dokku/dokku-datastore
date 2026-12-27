@@ -59,11 +59,30 @@ declared() {
   sed -n 's/.*<address name="\([^"]*\)".*/\1/p' "$ARTEMIS_INSTANCE/etc/broker.xml"
 }
 
-# a cell of the table, without the spaces it is padded with
-trim() {
-  declare value="$1"
-  value="${value#"${value%%[![:space:]]*}"}"
-  echo "${value%"${value##*[![:space:]]}"}"
+# every queue the broker holds, one to a line, as the cli's json lists them. The
+# table it prints otherwise is drawn differently from one release to the next.
+# The cli starts a line at each queue, and breaks one before every "]", even one
+# in a name, so those breaks are taken out again. A listing the broker refuses
+# still exits zero, so an answer that lists nothing is only taken as such when
+# it is a listing
+queues() {
+  declare output
+  output="$(artemis queue stat --json --maxRows 100000)"
+  output="${output//$'\n]'/]}"
+  if [[ "$output" != *'"data":['* ]]; then
+    echo "unable to list the queues: $output" >&2
+    exit 1
+  fi
+  echo "$output"
+}
+
+# a string field of a queue in that listing. The image has no tool that reads
+# json, but what json escapes in a string is what printf's %b reads back, all
+# but the quote, which is always written with the backslash that is its own
+field() {
+  declare value
+  value="$(sed -nE "s/.*\"$1\":\"(([^\"\\\\]|\\\\.)*)\".*/\1/p" <<<"$2")"
+  printf '%b' "${value//\\\"/\"}"
 }
 
 # the server's own: management, notifications, and what mqtt keeps its sessions in
@@ -75,22 +94,20 @@ internal() {
 }
 
 main() {
-  declare address queue declared_addresses queues addresses
+  declare address line queue declared_addresses queues addresses
   declared_addresses="$(declared)"
 
   # read whole before anything is changed, so that a broker that cannot be
-  # reached fails the reset rather than leaving nothing to go through. The
-  # queues are the table queue stat prints with no column cut short, below its
-  # two header lines
-  queues="$(artemis queue stat --maxColumnSize -1 --maxRows 100000)"
+  # reached fails the reset rather than leaving nothing to go through
+  queues="$(queues)"
   addresses="$(artemis address show)"
 
-  while IFS='|' read -r _ queue address _; do
-    queue="$(trim "$queue")" address="$(trim "$address")"
+  while IFS= read -r line; do
+    queue="$(field name "$line")" address="$(field address "$line")"
     if [[ -n "$address" ]] && grep -qxF -- "$address" <<<"$declared_addresses"; then
       change queue purge --name "$queue"
     fi
-  done < <(tail -n +3 <<<"$queues")
+  done <<<"$queues"
 
   while IFS= read -r address; do
     if [[ -z "$address" ]] || internal "$address" || grep -qxF -- "$address" <<<"$declared_addresses"; then

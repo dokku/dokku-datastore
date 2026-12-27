@@ -26,7 +26,7 @@ The broker's settings are in its data directory, in `etc/broker.xml` and `etc/br
 dokku-datastore create artemis lollipop --config-options "-XX:+UseZGC"
 ```
 
-Moving to a new release of artemis writes over `bin/artemis`, `etc/artemis.profile`, `etc/artemis-utility.profile` and `etc/bootstrap.xml`. The replaced files are kept beside them in `old-config-bkp`, so copy any changes of yours back from there.
+Moving to a new release of artemis writes over `bin/artemis`, `etc/artemis.profile`, `etc/artemis-utility.profile` and `etc/bootstrap.xml`. From 2.58.0 it also edits `etc/management.xml` and `etc/jolokia-access.xml`. The replaced files are kept beside them in `old-config-bkp`, so copy any changes of yours back from there.
 
 ## See also
 

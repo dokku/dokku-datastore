@@ -269,4 +269,5 @@ x-dokku:
         config options are options for the broker's jvm, given after the ones the service is started with:
         dokku {{.Command "create"}} lollipop --config-options "-XX:+UseZGC"
         when the service moves to a new release of {{.Title}}, the instance is upgraded the way artemis upgrades one.
-        that writes 'bin/artemis', 'etc/artemis.profile', 'etc/artemis-utility.profile' and 'etc/bootstrap.xml' over, and keeps the ones it replaced in an 'old-config-bkp' directory beside them.
+        that writes 'bin/artemis', 'etc/artemis.profile', 'etc/artemis-utility.profile' and 'etc/bootstrap.xml' over, and from 2.58.0 edits 'etc/management.xml' and 'etc/jolokia-access.xml'.
+        the ones it replaced are kept in an 'old-config-bkp' directory beside them.

@@ -4,6 +4,9 @@
 # reset that keeps the addresses the broker declares, and config options that
 # are options for its jvm.
 
+# one test names another service for the helpers to act on, for itself alone
+# shellcheck disable=SC2030,SC2031
+
 load ../test_helper
 
 setup_file() {
@@ -15,7 +18,7 @@ setup_file() {
 }
 
 teardown_file() {
-  datastore_teardown_file "$SERVICE"
+  datastore_teardown_file "$SERVICE" "$SERVICE-older"
 }
 
 setup() {
@@ -40,12 +43,11 @@ addresses() {
   cli address show | grep -v "^Connection brokerURL"
 }
 
-# how many messages a queue holds, from the table queue stat prints
+# how many messages a queue holds. The table queue stat prints otherwise is drawn
+# differently from one release to the next
 message_count() {
-  cli queue stat --maxColumnSize -1 --queueName "$1" | awk -F'|' -v queue="$1" '
-    { name = $2; gsub(/ /, "", name); count = $5; gsub(/ /, "", count) }
-    name == queue { print count }
-  '
+  cli queue stat --json --maxRows 1000 | sed -n '/^{/,$p' |
+    jq -r --arg queue "$1" '.data[] | select(.name == $queue) | .messageCount'
 }
 
 @test "($DEFINITION) the instance is made in the data directory" {
@@ -104,6 +106,40 @@ message_count() {
 @test "($DEFINITION) reset deletes the addresses apps made and empties the ones the broker declares" {
   run "$(probe_path)" write "$SERVICE"
   assert_success
+  # a second queue on an address the broker declares, with a name json escapes.
+  # Each is sent a message in turn
+  local quoted='dead "letters"'
+  run cli queue create --name "$quoted" --address DLQ --anycast --durable \
+    --preserve-on-no-consumers --auto-create-address
+  assert_success
+  run cli producer --destination queue://DLQ --message-count 2 --message dead
+  assert_success
+  run message_count DLQ
+  assert_output "1"
+  run message_count "$quoted"
+  assert_output "1"
+
+  run "$BIN" reset "$PLUGIN" "$SERVICE" --force
+  assert_success
+
+  run message_count "$quoted"
+  assert_output "0"
+  run addresses
+  assert_success
+  refute_line "probe"
+  assert_line "DLQ"
+  assert_line "ExpiryQueue"
+  run message_count DLQ
+  assert_output "0"
+}
+
+@test "($DEFINITION) reset empties the addresses the broker declares on an older release" {
+  # a service keeps the release it was created with, and is managed with the
+  # scripts of the newest. This is the last one whose cli drew its tables in ascii
+  local SERVICE="$SERVICE-older"
+  run "$BIN" create --backend "$BACKEND" "$PLUGIN" "$SERVICE" --image "$IMAGE" --image-version 2.57.0
+  assert_success
+
   run cli producer --destination queue://DLQ --message-count 1 --message dead
   assert_success
   run message_count DLQ
@@ -114,9 +150,7 @@ message_count() {
 
   run addresses
   assert_success
-  refute_line "probe"
   assert_line "DLQ"
-  assert_line "ExpiryQueue"
   run message_count DLQ
   assert_output "0"
 }
