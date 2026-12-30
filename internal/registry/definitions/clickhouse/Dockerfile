@@ -1,4 +1,4 @@
-FROM clickhouse/clickhouse-server:26.12.8.12
+FROM clickhouse/clickhouse-server:26.12.9.19
 
 # the image ships no shell since 26.12. The commands that still need one get a
 # static busybox: user create and change, which keep a password out of argv,
