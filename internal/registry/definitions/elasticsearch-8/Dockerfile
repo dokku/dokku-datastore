@@ -1,1 +1,1 @@
-FROM elasticsearch:8.19.26
+FROM elasticsearch:8.19.27
