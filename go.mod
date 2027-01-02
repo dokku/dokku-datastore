@@ -3,7 +3,7 @@ module github.com/dokku/dokku-datastore
 go 1.27.3
 
 require (
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25
 	github.com/distribution/reference v0.6.0
 	github.com/docker/go-units v0.5.0
 	github.com/dokku/docker-port-forward v0.8.0
